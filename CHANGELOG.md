@@ -4,7 +4,7 @@ Formato basado en [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/). V
 
 ## [Sin publicar]
 
-## [0.1.0]
+## [0.1.0] - 2026-12-14
 
 Primera versión pública.
 
@@ -20,3 +20,6 @@ Primera versión pública.
 
 ### Importante
 - Arranca en **modo simulación**: no modifica Gmail hasta que pones `mode = "apply"`.
+
+[Sin publicar]: https://github.com/JaviHubProject/roost/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/JaviHubProject/roost/releases/tag/v0.1.0
