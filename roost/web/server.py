@@ -1,4 +1,4 @@
-"""Panel web local: estadísticas, asuntos por etiqueta y reglas.
+"""Panel web local: estadísticas, asuntos por etiqueta, reglas y alta de cuentas.
 
 Servidor de la biblioteca estándar (sin dependencias). Pensado para LAN o
 Tailscale, nunca para Internet: ver docs/seguridad.md.
@@ -15,8 +15,9 @@ from importlib import resources
 from urllib.parse import parse_qs, urlencode, urlparse
 
 from roost import db as dbm
+from roost.accounts import AccountError, add_account, normalize_app_password, set_app_password
 from roost.classify import validate_label
-from roost.config import Settings, load_rules
+from roost.config import Account, ConfigError, Settings, load_rules
 from roost.jobs import default_opener, to_utc_iso
 from roost.vault import Vault, verify_password
 from roost.web import stats
@@ -42,7 +43,7 @@ e = html.escape
 def page(title: str, body: str, csrf: str | None = None) -> str:
     nav = ""
     if csrf:
-        nav = (f"<nav><a href='/'>Estadísticas</a><a href='/rules'>Reglas</a>"
+        nav = (f"<nav><a href='/'>Estadísticas</a><a href='/rules'>Reglas</a><a href='/accounts'>Cuentas</a>"
                f"<form method='post' action='/logout'><input type='hidden' name='csrf' value='{e(csrf)}'>"
                f"<button>Salir</button></form></nav>")
     return (f"<!DOCTYPE html><html lang='es'><head><meta charset='utf-8'>"
@@ -138,6 +139,8 @@ def make_handler(app: App):
                 return self.send(200, self.label_page(s, vault, q, csrf))
             if url.path == "/rules":
                 return self.send(200, self.rules_page(s, csrf))
+            if url.path == "/accounts":
+                return self.send(200, self.accounts_page(s, vault, csrf))
             self.send(404, page("No encontrado", "<p>No encontrado.</p>", csrf))
 
         def do_POST(self):
@@ -164,7 +167,52 @@ def make_handler(app: App):
                     return self.redirect("/login", {"Set-Cookie": f"{COOKIE}=; HttpOnly; SameSite=Strict; "
                                                                   f"Path=/; Max-Age=0"})
                 return self.send(403, "CSRF", "text/plain; charset=utf-8")
+            if path == "/accounts":
+                if not nonce:
+                    return self.redirect("/login")
+                if not sess.check_csrf(nonce, f.get("csrf")):
+                    return self.send(403, "CSRF", "text/plain; charset=utf-8")
+                return self.accounts_post(s, vault, f, sess.csrf(nonce))
             self.send(404, "No encontrado", "text/plain; charset=utf-8")
+
+        def accounts_post(self, s: Settings, vault, f: dict, csrf: str):
+            """Alta de cuenta o cambio de contraseña. Exige de nuevo la contraseña del panel."""
+            ip = self.client_address[0]
+            if app.throttle.blocked(ip):
+                return self.send(429, self.accounts_page(s, vault, csrf, err="Demasiados intentos. Espera unos minutos."))
+            if not verify_password(f.get("panel_password", ""), vault.get("web.password_hash")):
+                app.throttle.fail(ip)
+                log.warning("Contraseña del panel incorrecta al gestionar cuentas desde %s", ip)
+                return self.send(401, self.accounts_page(s, vault, csrf, err="Contraseña del panel incorrecta."))
+            app.throttle.reset(ip)
+            action = f.get("action")
+            account_id = f.get("account", "").strip()
+            try:
+                pw, warn = normalize_app_password(f.get("app_password", ""))
+                if action == "add":
+                    email = f.get("email", "").strip()
+                    add_account(s, account_id, email)
+                    acc = Account(account_id, email)
+                    done = f"Cuenta {account_id} añadida."
+                elif action == "password":
+                    acc = s.account(account_id)
+                    done = f"Contraseña de {account_id} cambiada."
+                else:
+                    raise AccountError("Acción no válida")
+                set_app_password(vault, acc.id, pw)
+            except (AccountError, ConfigError) as ex:
+                return self.send(400, self.accounts_page(s, vault, csrf, err=str(ex)))
+            log.info("Cuenta %s: %s desde el panel", acc.id, "alta" if action == "add" else "contraseña cambiada")
+            try:
+                with app.opener_factory(vault)(acc) as g:
+                    n = len(g.list_labels())
+                msg, err = f"{done} Conexión con Gmail correcta ({n} etiquetas/carpetas).", warn
+            except Exception as ex:
+                log.error("Prueba de conexión de %s: %s", acc.id, ex)
+                msg = done
+                err = " ".join(x for x in (warn, "La conexión con Gmail ha fallado: revisa la contraseña de "
+                                           "aplicación y que IMAP esté activado en Gmail.") if x)
+            return self.send(200, self.accounts_page(app.load_settings(), vault, csrf, msg=msg, err=err))
 
         # ----- páginas -----
         def login_page(self, vault, error=""):
@@ -281,6 +329,42 @@ def make_handler(app: App):
                              f"<div class='scroll'><table><tr><th>Origen</th><th>Tipo</th><th>Valor</th>"
                              f"<th>Etiqueta</th></tr>{rows}</table></div></div>")
             return page("Reglas", "".join(parts), csrf)
+
+        def accounts_page(self, s: Settings, vault, csrf, msg="", err=""):
+            pw_field = ("<label>Contraseña del panel<input type='password' name='panel_password' "
+                        "autocomplete='current-password' required></label>")
+            hidden = f"<input type='hidden' name='csrf' value='{e(csrf)}'>"
+            app_pw = ("<label>Contraseña de aplicación (16 letras)<input type='password' name='app_password' "
+                      "autocomplete='off' required></label>")
+            rows = "".join(
+                f"<tr><td>{e(a.id)}</td><td>{e(a.email)}</td>"
+                f"<td>{'sí' if vault.get(Vault.app_password_key(a.id)) else '<b class=error>NO</b>'}</td></tr>"
+                for a in s.accounts)
+            options = "".join(f"<option value='{e(a.id)}'>{e(a.id)} · {e(a.email)}</option>" for a in s.accounts)
+            body = (
+                "<h1>Cuentas</h1>"
+                + (f"<p class='ok'>{e(msg)}</p>" if msg else "") + (f"<p class='error'>{e(err)}</p>" if err else "")
+                + "<p class='note'>Crea la contraseña de aplicación en "
+                "<a href='https://myaccount.google.com/apppasswords' rel='noreferrer'>myaccount.google.com/apppasswords</a> "
+                "(necesita la verificación en dos pasos) y activa IMAP en Gmail. Se guarda cifrada. "
+                "Hazlo conectado por Tailscale: por la LAN sin Tailscale viaja sin cifrar.</p>"
+                f"<div class='card'><div class='scroll'><table><tr><th>Id</th><th>Correo</th><th>Contraseña</th></tr>"
+                f"{rows}</table></div></div>"
+                "<div class='grid'>"
+                "<div class='card'><h2>Añadir cuenta</h2><form class='form' method='post' action='/accounts'>"
+                f"{hidden}<input type='hidden' name='action' value='add'>"
+                "<label>Id (minúsculas, números, - y _)<input name='account' pattern='[a-z0-9][a-z0-9_\\-]{0,31}' "
+                "required></label>"
+                "<label>Correo de Gmail<input type='email' name='email' required></label>"
+                f"{app_pw}{pw_field}<button>Añadir y probar conexión</button></form></div>"
+                + (("<div class='card'><h2>Cambiar contraseña de aplicación</h2>"
+                    "<form class='form' method='post' action='/accounts'>"
+                    f"{hidden}<input type='hidden' name='action' value='password'>"
+                    f"<label>Cuenta<select name='account'>{options}</select></label>"
+                    f"{app_pw}{pw_field}<button>Guardar y probar conexión</button></form></div>") if s.accounts else "")
+                + "</div><p class='note'>Las cuentas nuevas empiezan sin reglas: aprende las suyas con "
+                "<code>roost learn --apply</code> antes de usar el modo <code>apply</code>.</p>")
+            return page("Cuentas", body, csrf)
 
     return Handler
 

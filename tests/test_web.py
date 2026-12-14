@@ -227,3 +227,78 @@ def test_stats_period_and_buckets(tmp_path):
     d = stats.query(db, "all", tz, now=now)
     assert d["total"] == 3 and [k for k, _ in d["series"]] == ["2026-12", "2026-11"]
     assert stats.query(db, "all", tz, account="b", now=now)["total"] == 1
+
+
+# ----- alta de cuentas desde el panel -----
+
+def _accounts_form(c):
+    r, body = c.req("GET", "/accounts")
+    assert r.status == 200
+    return body.split("name='csrf' value='")[1].split("'")[0]
+
+
+@pytest.fixture
+def toml(tmp_path):
+    p = tmp_path / "config" / "roost.toml"
+    p.write_text('[[account]]\nid = "uno"\nemail = "uno@example.test"\n', encoding="utf-8")
+    return p
+
+
+def test_accounts_requires_login(env):
+    c, *_ = env
+    r, _ = c.req("GET", "/accounts")
+    assert r.status == 303 and r.getheader("Location") == "/login"
+    r, _ = c.req("POST", "/accounts", {"action": "add"})
+    assert r.status == 303 and r.getheader("Location") == "/login"
+
+
+def test_accounts_add(env, toml):
+    c, _, v = env
+    c.login()
+    token = _accounts_form(c)
+    r, body = c.req("POST", "/accounts", {
+        "csrf": token, "action": "add", "account": "dos", "email": "dos@example.test",
+        "app_password": "abcd efgh ijkl mnop", "panel_password": PASSWORD})
+    assert r.status == 200 and "Cuenta dos añadida" in body and "Conexión con Gmail correcta" in body
+    assert 'id = "dos"' in toml.read_text() and 'email = "dos@example.test"' in toml.read_text()
+    assert v.app_password("dos") == "abcdefghijklmnop"
+    assert "abcdefghijklmnop" not in body
+
+
+def test_accounts_change_password(env, toml):
+    c, _, v = env
+    c.login()
+    r, body = c.req("POST", "/accounts", {
+        "csrf": _accounts_form(c), "action": "password", "account": "uno",
+        "app_password": "qrstuvwxyzabcdef", "panel_password": PASSWORD})
+    assert r.status == 200 and "Contraseña de uno cambiada" in body
+    assert v.app_password("uno") == "qrstuvwxyzabcdef"
+
+
+def test_accounts_need_panel_password_and_csrf(env, toml):
+    c, _, v = env
+    c.login()
+    before = toml.read_text()
+    form = {"action": "add", "account": "dos", "email": "dos@example.test", "app_password": "abcdefghijklmnop"}
+    r, body = c.req("POST", "/accounts", {**form, "csrf": _accounts_form(c), "panel_password": "mala"})
+    assert r.status == 401 and "incorrecta" in body
+    r, _ = c.req("POST", "/accounts", {**form, "csrf": "falso", "panel_password": PASSWORD})
+    assert r.status == 403
+    assert toml.read_text() == before and not v.get(v.app_password_key("dos"))
+
+
+def test_accounts_rejects_bad_input(env, toml):
+    c, _, v = env
+    c.login()
+    before = toml.read_text()
+    for form in ({"account": "Mal Id", "email": "dos@example.test"},
+                 {"account": "dos", "email": 'x"@y'},
+                 {"account": "uno", "email": "otra@example.test"}):
+        r, _ = c.req("POST", "/accounts", {**form, "action": "add", "app_password": "abcdefghijklmnop",
+                                           "csrf": _accounts_form(c), "panel_password": PASSWORD})
+        assert r.status == 400
+    r, _ = c.req("POST", "/accounts", {"action": "add", "account": "dos", "email": "dos@example.test",
+                                       "app_password": "  ", "csrf": _accounts_form(c),
+                                       "panel_password": PASSWORD})
+    assert r.status == 400
+    assert toml.read_text() == before and not v.get(v.app_password_key("dos"))

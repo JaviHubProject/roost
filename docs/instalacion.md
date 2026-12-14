@@ -90,6 +90,12 @@ Haz siempre antes la vista previa: con `--apply`, todo lo que no encaje en una r
 
 El aprendizaje no es automático. Repite `learn` y `learn --apply` cuando reorganices tus etiquetas o tras unas semanas de uso: las correcciones que hagas a mano en Gmail se convierten en reglas nuevas.
 
+### Añadir más cuentas
+
+Desde el panel, en **Cuentas**: id, correo y contraseña de aplicación. Roost prueba la conexión al guardar. Por la CLI: `account add <id> <email>` y `account set-password <id>`.
+
+`general.mode` vale para todas las cuentas: una cuenta nueva sin reglas, con el modo `apply`, recibe la etiqueta de fallback en todo su correo sin etiquetar. Pon antes `mode = "simulate"`, aprende sus reglas con `learn --apply` y vuelve a `apply`.
+
 ## Reglas
 
 - `config/rules/<cuenta>.toml`: **reglas manuales**. Ver `examples/rules.example.toml`. Mandan sobre las aprendidas y se evalúan en orden.
@@ -157,7 +163,7 @@ Dos comportamientos que conviene conocer:
 
 | Síntoma | Causa y solución |
 |---|---|
-| `AUTHENTICATIONFAILED` en `account test` | IMAP desactivado en Gmail, contraseña de aplicación mal copiada o revocada. Vuelve a guardarla con `docker compose run --rm web account set-password <id>`; los espacios se ignoran. |
+| `AUTHENTICATIONFAILED` en `account test` | IMAP desactivado en Gmail, contraseña de aplicación mal copiada o revocada. Vuelve a guardarla con `docker compose run --rm web account set-password <id>` o desde el panel, en *Cuentas*; los espacios se ignoran. |
 | `Application-specific password required` o no aparece la opción de contraseñas de aplicación | Falta la verificación en dos pasos, o la cuenta es de una organización que no las permite. |
 | `docker compose up` falla con *port is already allocated* | Otro servicio usa ese puerto. Cambia `ROOST_PORT` en `.env`. |
 | `cannot assign requested address` al arrancar `web` | `ROOST_BIND` es una IP que aún no existe, típicamente la de Tailscale cuando Docker arranca antes que `tailscaled`. Ejecuta `docker compose up -d` cuando Tailscale esté activo, o haz que el servicio de Docker arranque después de `tailscaled`. |

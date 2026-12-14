@@ -71,7 +71,8 @@ Roost usa IMAP con contraseñas de aplicación:
 
 - **Contraseña local** única, sin usuarios ni recuperación por correo. Se cambia con `roost panel-password`, que además cierra todas las sesiones.
 - **Sesión** en una cookie firmada con HMAC-SHA256 (`HttpOnly`, `SameSite=Strict`), con caducidad de `web.session_hours`.
-- **CSRF**: la única acción que cambia estado (cerrar sesión) exige un token; el resto del panel es de solo lectura.
+- **CSRF**: las acciones que cambian estado (cerrar sesión y la página **Cuentas**) exigen un token; el resto del panel es de solo lectura.
+- **Cuentas desde el panel**: la página *Cuentas* permite añadir una cuenta y guardar o cambiar su contraseña de aplicación. Cada cambio pide **otra vez la contraseña del panel**, con la misma limitación de intentos que el inicio de sesión, así que una sesión robada no basta para cambiar credenciales. La contraseña de aplicación se guarda cifrada y nunca se vuelve a mostrar ni se escribe en los logs. Sin HTTPS, por la LAN viaja **en claro**: hazlo conectado por Tailscale.
 - **Limitación de intentos**: 5 fallos desde una IP la bloquean 5 minutos. El contador vive en memoria y se reinicia si reinicias el contenedor. Cuando Docker usa su proxy de espacio de usuario (ver más abajo), todas las conexiones llegan con la IP de la pasarela de Docker. En ese caso el límite es **común para todos**: cualquiera que llegue a la página de acceso puede bloquear el panel durante 5 minutos fallando a propósito. Es una molestia, no una fuga, y reiniciar `web` lo desbloquea.
 - **Cabeceras**: CSP estricta (sin JavaScript, sin recursos externos), `X-Frame-Options: DENY`, `no-referrer`, `no-store`. Todo el texto que viene de Gmail se escapa.
 - **Control de red, en dos capas**:
@@ -83,7 +84,7 @@ Limitaciones que debes conocer:
 - **Sin HTTPS.** En la LAN la contraseña y la cookie viajan **en claro**: cualquiera que pueda espiar tu red local, por ejemplo una wifi compartida, podría verlas. Por eso la cookie no lleva `Secure`. A través de **Tailscale** el tráfico va cifrado (WireGuard). Si necesitas acceso en LAN en una red no confiable, pon delante un proxy inverso con TLS (Caddy, nginx) o usa solo Tailscale.
 - **Docker se salta el cortafuegos del sistema** (ufw/firewalld): un puerto publicado en `0.0.0.0` queda abierto aunque ufw diga lo contrario. No uses `0.0.0.0` en un equipo con IP pública.
 - El filtro por IP de la aplicación es una **segunda capa**, no la principal. Cuando Docker usa su proxy de espacio de usuario (por ejemplo, conexiones a `127.0.0.1`), la IP que ve el contenedor es la de la pasarela de Docker (`172.x`), que está dentro de las redes permitidas.
-- Todo el que esté en tu tailnet o en tu LAN puede **llegar** a la página de acceso. La contraseña es lo único que lo separa de tus estadísticas y asuntos: usa una larga.
+- Todo el que esté en tu tailnet o en tu LAN puede **llegar** a la página de acceso. La contraseña es lo único que lo separa de tus estadísticas, tus asuntos y la página *Cuentas*: usa una larga.
 - **No expongas el panel a Internet** con redirección de puertos ni Tailscale Funnel. No está diseñado ni probado para eso.
 
 ## ntfy (alertas y resumen)

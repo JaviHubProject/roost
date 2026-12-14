@@ -46,7 +46,7 @@ Con Docker: `docker compose run --rm web <orden>`. Sin Docker: `roost <orden>`.
 | `init` | Crea `config/`, `data/` y la clave de cifrado |
 | `check` | Valida la configuración y muestra el estado |
 | `account add <id> <email>` | Añade una cuenta |
-| `account set-password <id>` | Guarda cifrada su contraseña de aplicación |
+| `account set-password <id>` | Guarda cifrada su contraseña de aplicación (también desde el panel, en *Cuentas*) |
 | `account test [id]` | Prueba la conexión IMAP |
 | `learn [-a id] [-v] [--apply]` | Aprende reglas de tus etiquetas (vista previa; `--apply` las guarda) |
 | `rules [-a id]` | Muestra las reglas activas |

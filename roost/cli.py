@@ -10,6 +10,7 @@ import sys
 from pathlib import Path
 
 from roost import db as dbm
+from roost.accounts import AccountError, add_account, set_app_password
 from roost.config import (ConfigError, base_dir, learned_rules_path, load_rules, load_settings,
                           write_learned_rules)
 from roost.imap import ImapError
@@ -78,21 +79,12 @@ def cmd_check(args) -> int:
 
 
 def cmd_account_add(args) -> int:
-    from roost.config import ACCOUNT_ID, toml_str
     s = load_settings()
-    if not ACCOUNT_ID.match(args.account):
-        print("id no válido: minúsculas, números, - y _ (máx. 32)")
+    try:
+        add_account(s, args.account, args.email)
+    except AccountError as e:
+        print(e)
         return 2
-    if "@" not in args.email or any(c in args.email for c in '"\\\n\r '):
-        print("email no válido")
-        return 2
-    if any(a.id == args.account for a in s.accounts):
-        print(f"Ya existe la cuenta '{args.account}'")
-        return 2
-    path = s.config_dir / "roost.toml"
-    with path.open("a", encoding="utf-8") as f:
-        f.write(f"\n[[account]]\nid = {toml_str(args.account)}\nemail = {toml_str(args.email)}\n")
-    load_settings()  # valida el resultado
     print(f"Cuenta '{args.account}' añadida. Ahora: roost account set-password {args.account}")
     return 0
 
@@ -101,10 +93,13 @@ def cmd_account_password(args) -> int:
     s = load_settings()
     a = s.account(args.account)
     pw = _ask_secret(f"Contraseña de aplicación de {a.email} (16 letras, se guarda cifrada): ")
-    pw = pw.replace(" ", "").strip()
-    if len(pw) != 16 or not pw.isalpha():
-        print("Aviso: las contraseñas de aplicación de Google son 16 letras. Se guarda igualmente.")
-    _vault(s).set(Vault.app_password_key(a.id), pw)
+    try:
+        warn = set_app_password(_vault(s), a.id, pw)
+    except AccountError as e:
+        print(e)
+        return 2
+    if warn:
+        print(f"Aviso: {warn}")
     print("Guardada.")
     return 0
 

@@ -6,6 +6,7 @@ Formato basado en [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/). V
 
 ### Añadido
 - Logo de Roost en la cabecera del panel web (`/logo.png`, 128×128).
+- Página *Cuentas* en el panel: añadir cuentas y guardar o cambiar su contraseña de aplicación, con prueba de conexión. Cada cambio pide de nuevo la contraseña del panel.
 
 ### Cambiado
 - Imagen Docker basada en `python:3.15-slim` (antes 3.12); las pruebas de CI incluyen Python 3.15.
