@@ -32,9 +32,15 @@ class FakeGmail:
         self.selected = "STARRED"
         return True
 
+    def select_all_mail(self):
+        self.selected = "ALL"
+        return True
+
     def _in_selected(self):
         for m in self.messages.values():
-            if self.selected == "INBOX" and "\\Inbox" in m.labels:
+            if self.selected == "ALL" and m.user_labels:  # como has:userlabels
+                yield m
+            elif self.selected == "INBOX" and "\\Inbox" in m.labels:
                 yield m
             elif self.selected == "STARRED" and "\\Starred" in m.labels:
                 yield m

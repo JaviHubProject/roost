@@ -10,7 +10,7 @@ import pytest
 from roost import db as dbm
 from roost.config import parse_settings
 from roost.vault import Vault, hash_password
-from roost.web import stats
+from roost.web import live, stats
 from roost.web.auth import Sessions, Throttle, ip_allowed
 from roost.web.server import App, make_handler
 from tests.fakegmail import FakeGmail, msg
@@ -70,7 +70,16 @@ def env(tmp_path):
     gmail = FakeGmail([msg(1, "a@x.test", labels=("Compras",))])
     gmail.messages["1"].subject = "<img src=x onerror=alert(1)>"
     gmail.messages["1"].date = datetime.now(timezone.utc).strftime("%a, %d %b %Y %H:%M:%S +0000")
-    app = App(loader, opener_factory=lambda vault: (lambda acc: gmail))
+    state["opens"] = 0
+    state["fail"] = False
+
+    def opener(acc):
+        state["opens"] += 1
+        if state["fail"]:
+            raise OSError("sin red")
+        return gmail
+
+    app = App(loader, opener_factory=lambda vault: opener)
     httpd = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(app))
     t = threading.Thread(target=httpd.serve_forever, daemon=True)
     t.start()
@@ -302,3 +311,62 @@ def test_accounts_rejects_bad_input(env, toml):
                                        "panel_password": PASSWORD})
     assert r.status == 400
     assert toml.read_text() == before and not v.get(v.app_password_key("dos"))
+
+
+# ----- estadísticas en vivo desde Gmail -----
+
+def test_stats_live_from_gmail(env):
+    c, *_ = env
+    c.login()
+    r, body = c.req("GET", "/?period=30d")
+    assert r.status == 200
+    assert "Leído de Gmail el" in body and "caché 5 minutos" in body
+    assert "<a href='/label?account=uno&amp;label=Compras&amp;period=30d'>Compras</a></td><td class='num'>1</td>" in body
+    assert "Clasificados por Roost" in body
+
+
+def test_stats_cache_5_minutes(env, monkeypatch):
+    c, state, _ = env
+    now = [1000.0]
+    monkeypatch.setattr(live, "_clock", lambda: now[0])
+    c.login()
+    c.req("GET", "/?period=30d")
+    assert state["opens"] == 1
+    c.req("GET", "/?period=30d")
+    c.req("GET", "/?period=30d&account=uno")  # mismo periodo y cuenta: misma entrada de caché
+    assert state["opens"] == 1
+    c.req("GET", "/?period=7d")  # otro periodo: otra consulta
+    assert state["opens"] == 2
+    now[0] += live.CACHE_SECONDS + 1
+    c.req("GET", "/?period=30d")
+    assert state["opens"] == 3
+
+
+def test_stats_gmail_error_not_cached(env):
+    c, state, _ = env
+    c.login()
+    state["fail"] = True
+    r, body = c.req("GET", "/?period=30d")
+    assert r.status == 200 and "No se pudo leer de Gmail" in body
+    state["fail"] = False
+    _, body = c.req("GET", "/?period=30d")
+    assert state["opens"] == 2 and "Compras" in body
+
+
+def test_live_total_counts_each_message_once():
+    m1 = msg(1, "a@x.test", labels=("Compras", "Facturas"))
+    m2 = msg(2, "b@x.test", labels=("Compras",))
+    g = FakeGmail([m1, m2, msg(3, "c@x.test")])
+    total, rows = live.count_account(g, "all", None)
+    assert rows == [("Compras", 2), ("Facturas", 1)]
+    assert total == 2
+
+
+def test_live_criteria():
+    start = datetime(2026, 12, 1, tzinfo=timezone.utc)
+    assert live._criteria("24h", start) == ("X-GM-RAW", '"newer_than:1d"')
+    assert live._criteria("24h", start, "has:userlabels") == ("X-GM-RAW", '"has:userlabels newer_than:1d"')
+    assert live._criteria("30d", start) == ("SINCE", "01-Dec-2026")
+    assert live._criteria("30d", start, "has:userlabels") == ("SINCE", "01-Dec-2026", "X-GM-RAW", '"has:userlabels"')
+    assert live._criteria("all", None) == ("ALL",)
+    assert live._criteria("all", None, "has:userlabels") == ("X-GM-RAW", '"has:userlabels"')

@@ -20,7 +20,7 @@ from roost.classify import validate_label
 from roost.config import Account, ConfigError, Settings, load_rules
 from roost.jobs import default_opener, to_utc_iso
 from roost.vault import Vault, verify_password
-from roost.web import stats
+from roost.web import live, stats
 from roost.web.auth import Sessions, Throttle, ip_allowed
 
 log = logging.getLogger("roost.web")
@@ -57,6 +57,7 @@ class App:
         self.load_settings = settings_loader
         self.opener_factory = opener_factory or default_opener
         self.throttle = Throttle()
+        self.live = live.LiveStats()
 
     def context(self):
         s: Settings = self.load_settings()
@@ -134,7 +135,7 @@ def make_handler(app: App):
             q = parse_qs(url.query)
             csrf = sess.csrf(nonce)
             if url.path == "/":
-                return self.send(200, self.stats_page(s, q, csrf))
+                return self.send(200, self.stats_page(s, vault, q, csrf))
             if url.path == "/label":
                 return self.send(200, self.label_page(s, vault, q, csrf))
             if url.path == "/rules":
@@ -225,12 +226,14 @@ def make_handler(app: App):
                         "<input type='password' name='password' autocomplete='current-password' autofocus required>"
                         "<button>Entrar</button></form></div>")
 
-        def stats_page(self, s: Settings, q, csrf):
+        def stats_page(self, s: Settings, vault, q, csrf):
             period = q.get("period", ["30d"])[0]
             period = period if period in stats.PERIOD_KEYS else "30d"
             accounts = [a.id for a in s.accounts]
             account = q.get("account", [""])[0]
             account = account if account in accounts else ""
+            shown = [a for a in s.accounts if not account or a.id == account]
+            counts = app.live.get(shown, period, stats.period_start(period, s.tz), app.opener_factory(vault))
             db = dbm.connect(s.db_path)
             try:
                 d = stats.query(db, period, s.tz, account)
@@ -241,40 +244,62 @@ def make_handler(app: App):
                 p = {"period": period, "account": account, **kw}
                 return "/?" + urlencode({k: v for k, v in p.items() if v})
 
+            def when(dt):
+                return dt.astimezone(s.tz).strftime("%d/%m/%Y %H:%M:%S")
+
             pills = "".join(f"<a class='{'on' if k == period else ''}' href='{e(link(period=k))}'>{e(n)}</a>"
                             for k, n in stats.PERIODS)
             accp = f"<a class='{'' if account else 'on'}' href='{e(link(account=''))}'>Todas</a>" + "".join(
                 f"<a class='{'on' if a == account else ''}' href='{e(link(account=a))}'>{e(a)}</a>"
                 for a in accounts)
-            tiles = f"<div class='tile'><span>Total</span><b>{d['total']}</b></div>" + "".join(
-                f"<div class='tile'><span>{e(a)}</span><b>{d['by_account'].get(a, 0)}</b></div>"
-                for a in accounts if not account or a == account)
+            ok = [c for c in counts if c.total is not None and not c.error]
+            total = sum(c.total for c in ok) if ok else "—"
+            tiles = f"<div class='tile'><span>Total</span><b>{total}</b></div>" + "".join(
+                f"<div class='tile'><span>{e(c.account)}</span><b>{'—' if c.total is None else c.total}</b></div>"
+                for c in counts)
+            fetched = (f"<p class='note'>Leído de Gmail el {e(when(min(c.fetched_at for c in counts)))} "
+                       f"({e(s.timezone)}). Se guarda en caché {live.CACHE_SECONDS // 60} minutos. "
+                       f"El total cuenta cada correo una vez aunque tenga varias etiquetas.</p>") if counts else ""
             blocks = []
-            for acc in accounts:
-                rows = [r for r in d["by_label"] if r[0] == acc]
-                if not rows:
+            for c in counts:
+                head = f"<h2>{e(c.account)} <small>leído {e(when(c.fetched_at))}</small></h2>"
+                if c.error:
+                    blocks.append(f"<div class='card'>{head}<p class='error'>{e(c.error)}</p></div>")
                     continue
-                top = rows[0][2]
+                if not c.by_label:
+                    blocks.append(f"<div class='card'>{head}<p>Sin correos etiquetados en este periodo.</p></div>")
+                    continue
+                top = c.by_label[0][1]
                 trs = "".join(
-                    f"<tr><td><a href='{e('/label?' + urlencode({'account': acc, 'label': lab, 'period': period}))}'>"
+                    f"<tr><td><a href='{e('/label?' + urlencode({'account': c.account, 'label': lab, 'period': period}))}'>"
                     f"{e(lab)}</a></td><td class='num'>{n}</td>"
                     f"<td class='bar'><meter min='0' max='{top}' value='{n}'></meter></td></tr>"
-                    for _, lab, n, _ in rows)
-                blocks.append(f"<div class='card'><h2>{e(acc)}</h2><table>{trs}</table></div>")
-            cols = [a for a in accounts if not account or a == account]
+                    for lab, n in c.by_label)
+                blocks.append(f"<div class='card'>{head}<table>{trs}</table></div>")
+            # Actividad propia de Roost (data/roost.db): lo que ha etiquetado o etiquetaría.
+            cols = [a.id for a in shown]
             series = "".join(
                 f"<tr><td>{e(k)}</td>" + "".join(f"<td class='num'>{c.get(a, 0)}</td>" for a in cols)
                 + f"<td class='num'><b>{sum(c.values())}</b></td></tr>" for k, c in d["series"])
+            by_label = "".join(f"<tr><td>{e(a)}</td><td>{e(lab)}</td><td class='num'>{n}</td></tr>"
+                               for a, lab, n, _ in d["by_label"])
             note = ""
             if d["simulated"]:
                 note = (f"<p class='note'>{d['simulated']} de estos correos se clasificaron en modo "
                         f"simulación y no tienen la etiqueta en Gmail.</p>")
+            roost_card = (
+                f"<div class='card'><h2>Clasificados por Roost <small>{d['total']}</small></h2>"
+                "<p class='note'>Solo los correos que Roost ha etiquetado (o etiquetaría, en simulación); "
+                "los que ya tenían etiqueta tuya no cuentan aquí.</p>" + note
+                + (f"<div class='scroll'><table><tr><th>Cuenta</th><th>Etiqueta</th><th>Correos</th></tr>"
+                   f"{by_label}</table></div>"
+                   f"<div class='scroll'><table><tr><th>Periodo</th>" + "".join(f"<th>{e(a)}</th>" for a in cols)
+                   + f"<th>Total</th></tr>{series}</table></div>" if d["total"] else "<p>Sin datos en este periodo.</p>")
+                + "</div>")
             body = (f"<h1>Estadísticas</h1><div class='pills'>{pills}</div><div class='pills'>{accp}</div>"
-                    f"<div class='tiles'>{tiles}</div>{note}"
-                    f"<div class='grid'>{''.join(blocks) or '<p>Sin datos en este periodo.</p>'}</div>"
-                    f"<div class='card'><h2>Por periodo</h2><div class='scroll'><table><tr><th>Periodo</th>"
-                    + "".join(f"<th>{e(a)}</th>" for a in cols)
-                    + f"<th>Total</th></tr>{series}</table></div></div>")
+                    f"{fetched}<div class='tiles'>{tiles}</div>"
+                    f"<div class='grid'>{''.join(blocks) or '<p>No hay cuentas configuradas.</p>'}</div>"
+                    f"{roost_card}")
             return page("Estadísticas", body, csrf)
 
         def label_page(self, s: Settings, vault, q, csrf):

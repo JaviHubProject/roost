@@ -186,6 +186,14 @@ class GmailImap:
                 return self.select(parsed[1])
         return False
 
+    def select_all_mail(self) -> bool:
+        """Selecciona "Todos" (\\All), sea cual sea el idioma de Gmail."""
+        for line in self._ok(*self.conn.list(), "LIST"):
+            parsed = parse_list_line(line) if isinstance(line, bytes) else None
+            if parsed and "\\All" in parsed[0]:
+                return self.select(parsed[1])
+        return False
+
     def search(self, *criteria: str) -> list[bytes]:
         data = self._ok(*self.conn.uid("SEARCH", None, *criteria), "SEARCH")
         return data[0].split() if data and data[0] else []

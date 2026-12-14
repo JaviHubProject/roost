@@ -185,7 +185,7 @@ services:
 
 ## Copias de seguridad
 
-Guarda `config/` y, si quieres el histórico de estadísticas, `data/`. **No guardes `config/secret.key` junto a `config/secrets.enc`** en el mismo sitio: quien tenga los dos puede descifrar tus contraseñas. Ver [seguridad.md](seguridad.md).
+Guarda `config/` y, si quieres el histórico de lo que ha clasificado Roost, `data/`. **No guardes `config/secret.key` junto a `config/secrets.enc`** en el mismo sitio: quien tenga los dos puede descifrar tus contraseñas. Ver [seguridad.md](seguridad.md).
 
 Para **restaurar**:
 
