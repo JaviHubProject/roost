@@ -86,6 +86,19 @@ def test_requires_login(env):
         assert r.status == 303 and r.getheader("Location") == "/login"
 
 
+def test_logo_public_and_in_header(env):
+    c, *_ = env
+    conn = http.client.HTTPConnection("127.0.0.1", c.port, timeout=10)
+    conn.request("GET", "/logo.png")
+    r = conn.getresponse()
+    data = r.read()
+    conn.close()
+    assert r.status == 200 and r.getheader("Content-Type") == "image/png"
+    assert data.startswith(b"\x89PNG\r\n\x1a\n")
+    _, body = c.req("GET", "/login")
+    assert "<img src='/logo.png'" in body
+
+
 def test_wrong_password(env):
     c, *_ = env
     r, body = c.login("mala")

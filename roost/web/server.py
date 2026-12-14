@@ -48,7 +48,7 @@ def page(title: str, body: str, csrf: str | None = None) -> str:
     return (f"<!DOCTYPE html><html lang='es'><head><meta charset='utf-8'>"
             f"<meta name='viewport' content='width=device-width,initial-scale=1'>"
             f"<title>{e(title)} · Roost</title><link rel='stylesheet' href='/style.css'></head>"
-            f"<body><div class='wrap'><header><b>Roost</b>{nav}</header>{body}</div></body></html>")
+            f"<body><div class='wrap'><header><img src='/logo.png' alt='' width='32' height='32'><b>Roost</b>{nav}</header>{body}</div></body></html>")
 
 
 class App:
@@ -119,6 +119,9 @@ def make_handler(app: App):
                 css = resources.files("roost.web").joinpath("style.css").read_bytes()
                 return self.send(200, css, "text/css; charset=utf-8",
                                  headers={"Cache-Control": "max-age=3600"})
+            if url.path == "/logo.png":
+                png = resources.files("roost.web").joinpath("logo.png").read_bytes()
+                return self.send(200, png, "image/png", headers={"Cache-Control": "max-age=3600"})
             g = self.guard()
             if not g:
                 return
