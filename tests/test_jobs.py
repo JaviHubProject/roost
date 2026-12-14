@@ -106,6 +106,31 @@ def test_learn_ignores_fallback_label(tmp_path):
     assert result.rules == []
 
 
+def test_fallback_label_is_never_learned(tmp_path):
+    # Aunque no esté en ignore_labels y tenga muchos correos de un único remitente.
+    s = settings(tmp_path, general={"fallback_label": "Por revisar"},
+                 learning={"min_messages": 1, "ignore_labels": []})
+    labeled = [msg(i, "solo@fallback.test", labels=("Por revisar",)) for i in range(1, 11)]
+    labeled += [
+        # Un remitente en fallback y en una etiqueta real: se aprende la real, no es ambiguo.
+        msg(20, "tienda@x.test", labels=("Por revisar",)),
+        msg(21, "tienda@x.test", labels=("Compras",)),
+    ]
+    result, per_label = learn_account(s, ACC, lambda a: FakeGmail(labeled))
+    assert "Por revisar" not in per_label
+    assert all(r.label != "Por revisar" for r in result.rules)
+    assert [(r.value, r.label) for r in result.rules] == [("tienda@x.test", "Compras")]
+    assert not result.ambiguous and not result.too_few
+
+
+def test_example_config_ignores_fallback_label():
+    import tomllib
+    from pathlib import Path
+    raw = tomllib.loads((Path(__file__).parent.parent / "examples" / "roost.example.toml").read_text())
+    fb = raw["general"]["fallback_label"]
+    assert fb and fb in raw["learning"]["ignore_labels"]
+
+
 def test_alerts_seed_then_notify(tmp_path, db):
     s = settings(tmp_path, alerts={"enabled": True, "labels": ["Importante"], "starred_replies": True})
     sent = []

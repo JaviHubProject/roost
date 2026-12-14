@@ -4,7 +4,7 @@
 [general]
 timezone = "UTC"              # p. ej. "Europe/Madrid", "America/Mexico_City"
 mode = "simulate"             # "simulate": solo informa. "apply": etiqueta en Gmail.
-fallback_label = ""           # etiqueta para lo que no encaja en ninguna regla ("" = no tocar)
+fallback_label = "Por revisar" # etiqueta para lo que no encaja en ninguna regla ("" = no tocar)
 classify_every_minutes = 10
 lookback_days = 1             # cuántos días atrás revisa la bandeja de entrada
 max_per_run = 300
@@ -19,7 +19,7 @@ max_per_run = 300
 [learning]
 min_messages = 2              # correos mínimos de un remitente para aprender su regla
 max_per_label = 500           # correos más recientes que se leen de cada etiqueta
-ignore_labels = []            # etiquetas de las que no aprender, p. ej. ["Pendiente"]
+ignore_labels = ["Por revisar"] # etiquetas de las que no aprender (la de fallback se ignora siempre)
 
 [alerts]
 enabled = false

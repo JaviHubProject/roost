@@ -26,9 +26,10 @@ El instalador:
 3. Te pregunta en qué IP debe escuchar el panel (solo este equipo, LAN o Tailscale) y lo guarda en `.env`.
 4. Construye la imagen `roost:local` en tu equipo.
 5. Ejecuta `roost init`, que copia la configuración de ejemplo y **genera la clave de cifrado** `config/secret.key`.
-6. Añade tus cuentas y guarda cifradas sus contraseñas de aplicación, y prueba la conexión.
-7. Fija la contraseña del panel (mínimo 12 caracteres; se guarda solo su hash scrypt).
-8. Opcionalmente genera un tema aleatorio de ntfy y activa las alertas y el resumen.
+6. Te pregunta la **etiqueta de fallback**, la que recibirán los correos sin regla ("Por revisar" por defecto). Lo hace siempre en la primera instalación; en las siguientes, solo si la has dejado vacía.
+7. Añade tus cuentas y guarda cifradas sus contraseñas de aplicación, y prueba la conexión.
+8. Fija la contraseña del panel (mínimo 12 caracteres; se guarda solo su hash scrypt).
+9. Opcionalmente genera un tema aleatorio de ntfy y activa las alertas y el resumen.
 
 Puedes volver a ejecutarlo: no regenera la clave ni borra secretos.
 
@@ -66,6 +67,14 @@ Cómo aprende Roost:
 
 Al clasificar, Roost solo toca correos de la bandeja de entrada que **no tienen ninguna etiqueta tuya**. Si ya los etiquetaste tú o un filtro de Gmail, los respeta.
 
+### Etiqueta de fallback
+
+En **modo apply**, los correos sin etiqueta tuya que no encajan en ninguna regla reciben la etiqueta de `general.fallback_label` ("Por revisar" en la configuración de ejemplo). Así puedes revisarlos todos juntos y crear reglas para ellos. En modo simulación solo se cuentan; no se etiqueta nada en Gmail.
+
+- Para no tocar los correos sin regla, déjala vacía: `fallback_label = ""`.
+- Roost **nunca aprende reglas** de la etiqueta de fallback, aunque no esté en `learning.ignore_labels`. Si no fuera así, cualquier remitente que haya caído ahí se aprendería como "va a Por revisar".
+- Si la cambias más adelante, los correos que ya la tenían conservan la anterior: Roost no quita etiquetas. Añade la antigua a `learning.ignore_labels` para que tampoco se aprenda de ella.
+
 ## Configuración
 
 Todo está en `config/roost.toml` y comentado en `examples/roost.example.toml`. Lo más habitual:
@@ -73,7 +82,7 @@ Todo está en `config/roost.toml` y comentado en `examples/roost.example.toml`. 
 | Clave | Para qué |
 |---|---|
 | `general.mode` | `simulate` o `apply` |
-| `general.fallback_label` | Etiqueta para lo que no encaja (vacío = no tocar) |
+| `general.fallback_label` | Etiqueta que reciben en modo apply los correos sin regla (vacío = no tocar) |
 | `general.timezone` | Para el resumen diario y el panel |
 | `alerts.labels` | Avisar de correo nuevo con estas etiquetas |
 | `alerts.starred_replies` | Avisar si responden a un hilo que tienes destacado |
