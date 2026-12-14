@@ -1,0 +1,44 @@
+# Configuración de Roost para ESTA instalación. Se copia a config/roost.toml,
+# que git ignora. No pongas aquí contraseñas: van cifradas con `roost account set-password`.
+
+[general]
+timezone = "UTC"              # p. ej. "Europe/Madrid", "America/Mexico_City"
+mode = "simulate"             # "simulate": solo informa. "apply": etiqueta en Gmail.
+fallback_label = ""           # etiqueta para lo que no encaja en ninguna regla ("" = no tocar)
+classify_every_minutes = 10
+lookback_days = 1             # cuántos días atrás revisa la bandeja de entrada
+max_per_run = 300
+
+# Las cuentas se añaden con `roost account add <id> <email>`, que escribe al final
+# de este fichero una sección [[account]] por cuenta. El id es un nombre corto tuyo:
+#
+# [[account]]
+# id = "personal"
+# email = "tu.nombre@gmail.com"
+
+[learning]
+min_messages = 2              # correos mínimos de un remitente para aprender su regla
+max_per_label = 500           # correos más recientes que se leen de cada etiqueta
+ignore_labels = []            # etiquetas de las que no aprender, p. ej. ["Pendiente"]
+
+[alerts]
+enabled = false
+labels = []                   # avisar de correo nuevo con estas etiquetas, p. ej. ["Importante"]
+starred_replies = false       # avisar cuando respondan a un hilo que tienes destacado
+every_minutes = 5
+
+[digest]
+enabled = false
+time = "08:00"                # hora local (general.timezone)
+
+[ntfy]
+server = "https://ntfy.sh"    # o tu propio servidor ntfy
+priority = "default"          # min, low, default, high, urgent
+# El tema (topic) y el token, si lo hay, son secretos: `roost secret set ntfy.topic`
+
+[web]
+port = 8080
+session_hours = 12
+# Solo se aceptan conexiones desde estas redes (LAN privada y Tailscale por defecto).
+allowed_networks = ["127.0.0.0/8", "::1/128", "10.0.0.0/8", "172.16.0.0/12",
+                    "192.168.0.0/16", "100.64.0.0/10", "fc00::/7", "fe80::/10"]

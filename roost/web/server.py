@@ -1,0 +1,302 @@
+"""Panel web local: estadísticas, asuntos por etiqueta y reglas.
+
+Servidor de la biblioteca estándar (sin dependencias). Pensado para LAN o
+Tailscale, nunca para Internet: ver docs/seguridad.md.
+"""
+
+from __future__ import annotations
+
+import html
+import logging
+from datetime import datetime, timezone
+from http import cookies
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from importlib import resources
+from urllib.parse import parse_qs, urlencode, urlparse
+
+from roost import db as dbm
+from roost.classify import validate_label
+from roost.config import Settings, load_rules
+from roost.jobs import default_opener, to_utc_iso
+from roost.vault import Vault, verify_password
+from roost.web import stats
+from roost.web.auth import Sessions, Throttle, ip_allowed
+
+log = logging.getLogger("roost.web")
+COOKIE = "roost_session"
+MAX_SUBJECTS = 100
+MAX_BODY = 4096
+
+SECURITY_HEADERS = {
+    "Content-Security-Policy": "default-src 'none'; style-src 'self'; img-src 'self'; "
+                               "form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
+    "X-Content-Type-Options": "nosniff",
+    "X-Frame-Options": "DENY",
+    "Referrer-Policy": "no-referrer",
+    "Cache-Control": "no-store",
+}
+
+e = html.escape
+
+
+def page(title: str, body: str, csrf: str | None = None) -> str:
+    nav = ""
+    if csrf:
+        nav = (f"<nav><a href='/'>Estadísticas</a><a href='/rules'>Reglas</a>"
+               f"<form method='post' action='/logout'><input type='hidden' name='csrf' value='{e(csrf)}'>"
+               f"<button>Salir</button></form></nav>")
+    return (f"<!DOCTYPE html><html lang='es'><head><meta charset='utf-8'>"
+            f"<meta name='viewport' content='width=device-width,initial-scale=1'>"
+            f"<title>{e(title)} · Roost</title><link rel='stylesheet' href='/style.css'></head>"
+            f"<body><div class='wrap'><header><b>Roost</b>{nav}</header>{body}</div></body></html>")
+
+
+class App:
+    def __init__(self, settings_loader, opener_factory=None):
+        self.load_settings = settings_loader
+        self.opener_factory = opener_factory or default_opener
+        self.throttle = Throttle()
+
+    def context(self):
+        s: Settings = self.load_settings()
+        vault = Vault(s.config_dir)
+        return s, vault, Sessions(vault.session_secret(), s.web_session_hours)
+
+
+def make_handler(app: App):
+    class Handler(BaseHTTPRequestHandler):
+        server_version = "Roost"
+        sys_version = ""
+
+        def log_message(self, fmt, *args):  # sin query strings en los logs
+            log.info("%s %s %s", self.client_address[0], self.command, urlparse(self.path).path)
+
+        # ----- utilidades -----
+        def send(self, code: int, body: str | bytes, ctype="text/html; charset=utf-8", headers=None):
+            data = body.encode() if isinstance(body, str) else body
+            self.send_response(code)
+            for k, v in {**SECURITY_HEADERS, **(headers or {})}.items():
+                self.send_header(k, v)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            if self.command != "HEAD":
+                self.wfile.write(data)
+
+        def redirect(self, to: str, headers=None):
+            self.send(303, "", headers={"Location": to, **(headers or {})})
+
+        def cookie(self) -> str | None:
+            c = cookies.SimpleCookie(self.headers.get("Cookie", ""))
+            return c[COOKIE].value if COOKIE in c else None
+
+        def form(self) -> dict:
+            n = int(self.headers.get("Content-Length") or 0)
+            if n > MAX_BODY:
+                return {}
+            return {k: v[0] for k, v in parse_qs(self.rfile.read(n).decode(errors="replace")).items()}
+
+        def guard(self):
+            """Devuelve (settings, vault, sessions, nonce) o None si ya respondió."""
+            try:
+                s, vault, sess = app.context()
+            except Exception as ex:
+                log.error("Configuración: %s", ex)
+                self.send(500, page("Error", "<p>Error de configuración. Revisa los logs.</p>"))
+                return None
+            if not ip_allowed(self.client_address[0], s.web_allowed_networks):
+                self.send(403, "Prohibido", "text/plain; charset=utf-8")
+                return None
+            return s, vault, sess, sess.verify(self.cookie())
+
+        # ----- rutas -----
+        def do_HEAD(self):
+            self.do_GET()
+
+        def do_GET(self):
+            url = urlparse(self.path)
+            if url.path == "/style.css":
+                css = resources.files("roost.web").joinpath("style.css").read_bytes()
+                return self.send(200, css, "text/css; charset=utf-8",
+                                 headers={"Cache-Control": "max-age=3600"})
+            g = self.guard()
+            if not g:
+                return
+            s, vault, sess, nonce = g
+            if url.path == "/login":
+                return self.send(200, self.login_page(vault))
+            if not nonce:
+                return self.redirect("/login")
+            q = parse_qs(url.query)
+            csrf = sess.csrf(nonce)
+            if url.path == "/":
+                return self.send(200, self.stats_page(s, q, csrf))
+            if url.path == "/label":
+                return self.send(200, self.label_page(s, vault, q, csrf))
+            if url.path == "/rules":
+                return self.send(200, self.rules_page(s, csrf))
+            self.send(404, page("No encontrado", "<p>No encontrado.</p>", csrf))
+
+        def do_POST(self):
+            g = self.guard()
+            if not g:
+                return
+            s, vault, sess, nonce = g
+            path = urlparse(self.path).path
+            f = self.form()
+            if path == "/login":
+                ip = self.client_address[0]
+                if app.throttle.blocked(ip):
+                    return self.send(429, self.login_page(vault, "Demasiados intentos. Espera unos minutos."))
+                if verify_password(f.get("password", ""), vault.get("web.password_hash")):
+                    app.throttle.reset(ip)
+                    ck = (f"{COOKIE}={sess.issue()}; HttpOnly; SameSite=Strict; Path=/; "
+                          f"Max-Age={s.web_session_hours * 3600}")
+                    return self.redirect("/", {"Set-Cookie": ck})
+                app.throttle.fail(ip)
+                log.warning("Inicio de sesión fallido desde %s", ip)
+                return self.send(401, self.login_page(vault, "Contraseña incorrecta."))
+            if path == "/logout":
+                if nonce and sess.check_csrf(nonce, f.get("csrf")):
+                    return self.redirect("/login", {"Set-Cookie": f"{COOKIE}=; HttpOnly; SameSite=Strict; "
+                                                                  f"Path=/; Max-Age=0"})
+                return self.send(403, "CSRF", "text/plain; charset=utf-8")
+            self.send(404, "No encontrado", "text/plain; charset=utf-8")
+
+        # ----- páginas -----
+        def login_page(self, vault, error=""):
+            if not vault.get("web.password_hash"):
+                return page("Configurar", "<div class='card'><p>El panel no tiene contraseña. "
+                            "Ejecuta <code>roost panel-password</code> en el servidor.</p></div>")
+            err = f"<p class='error'>{e(error)}</p>" if error else ""
+            return page("Entrar", f"<div class='card login'><h1>Entrar</h1>{err}"
+                        "<form method='post' action='/login'>"
+                        "<input type='password' name='password' autocomplete='current-password' autofocus required>"
+                        "<button>Entrar</button></form></div>")
+
+        def stats_page(self, s: Settings, q, csrf):
+            period = q.get("period", ["30d"])[0]
+            period = period if period in stats.PERIOD_KEYS else "30d"
+            accounts = [a.id for a in s.accounts]
+            account = q.get("account", [""])[0]
+            account = account if account in accounts else ""
+            db = dbm.connect(s.db_path)
+            try:
+                d = stats.query(db, period, s.tz, account)
+            finally:
+                db.close()
+
+            def link(**kw):
+                p = {"period": period, "account": account, **kw}
+                return "/?" + urlencode({k: v for k, v in p.items() if v})
+
+            pills = "".join(f"<a class='{'on' if k == period else ''}' href='{e(link(period=k))}'>{e(n)}</a>"
+                            for k, n in stats.PERIODS)
+            accp = f"<a class='{'' if account else 'on'}' href='{e(link(account=''))}'>Todas</a>" + "".join(
+                f"<a class='{'on' if a == account else ''}' href='{e(link(account=a))}'>{e(a)}</a>"
+                for a in accounts)
+            tiles = f"<div class='tile'><span>Total</span><b>{d['total']}</b></div>" + "".join(
+                f"<div class='tile'><span>{e(a)}</span><b>{d['by_account'].get(a, 0)}</b></div>"
+                for a in accounts if not account or a == account)
+            blocks = []
+            for acc in accounts:
+                rows = [r for r in d["by_label"] if r[0] == acc]
+                if not rows:
+                    continue
+                top = rows[0][2]
+                trs = "".join(
+                    f"<tr><td><a href='{e('/label?' + urlencode({'account': acc, 'label': lab, 'period': period}))}'>"
+                    f"{e(lab)}</a></td><td class='num'>{n}</td>"
+                    f"<td class='bar'><meter min='0' max='{top}' value='{n}'></meter></td></tr>"
+                    for _, lab, n, _ in rows)
+                blocks.append(f"<div class='card'><h2>{e(acc)}</h2><table>{trs}</table></div>")
+            cols = [a for a in accounts if not account or a == account]
+            series = "".join(
+                f"<tr><td>{e(k)}</td>" + "".join(f"<td class='num'>{c.get(a, 0)}</td>" for a in cols)
+                + f"<td class='num'><b>{sum(c.values())}</b></td></tr>" for k, c in d["series"])
+            note = ""
+            if d["simulated"]:
+                note = (f"<p class='note'>{d['simulated']} de estos correos se clasificaron en modo "
+                        f"simulación y no tienen la etiqueta en Gmail.</p>")
+            body = (f"<h1>Estadísticas</h1><div class='pills'>{pills}</div><div class='pills'>{accp}</div>"
+                    f"<div class='tiles'>{tiles}</div>{note}"
+                    f"<div class='grid'>{''.join(blocks) or '<p>Sin datos en este periodo.</p>'}</div>"
+                    f"<div class='card'><h2>Por periodo</h2><div class='scroll'><table><tr><th>Periodo</th>"
+                    + "".join(f"<th>{e(a)}</th>" for a in cols)
+                    + f"<th>Total</th></tr>{series}</table></div></div>")
+            return page("Estadísticas", body, csrf)
+
+        def label_page(self, s: Settings, vault, q, csrf):
+            account = q.get("account", [""])[0]
+            label = q.get("label", [""])[0][:200]
+            period = q.get("period", ["30d"])[0]
+            period = period if period in stats.PERIOD_KEYS else "30d"
+            back = "<a class='back' href='/?" + e(urlencode({"period": period})) + "'>← Volver</a>"
+            try:
+                acc = s.account(account)
+                validate_label(label)
+            except Exception:
+                return page("Error", back + "<p>Cuenta o etiqueta no válidas.</p>", csrf)
+            start = stats.period_start(period, s.tz)
+            try:
+                with app.opener_factory(vault)(acc) as g:
+                    if not g.select(label, readonly=True):
+                        raise RuntimeError("esa etiqueta no existe en Gmail")
+                    crit = ["SINCE", start.strftime("%d-%b-%Y")] if start else ["ALL"]
+                    uids = g.search(*crit)
+                    total = len(uids)
+                    msgs = g.fetch(uids[-MAX_SUBJECTS:], with_subject=True)
+            except Exception as ex:
+                log.error("Asuntos de %s/%s: %s", account, label, ex)
+                return page(label, back + f"<h1>{e(label)}</h1><p class='error'>No se pudo leer la etiqueta "
+                            f"en Gmail.</p>", csrf)
+            if start:
+                cutoff = start.astimezone(timezone.utc).isoformat(timespec="seconds")
+                msgs = [m for m in msgs if to_utc_iso(m.date) >= cutoff]
+            msgs.sort(key=lambda m: int(m.uid), reverse=True)
+            rows = "".join(
+                f"<tr><td>{e(_fmt(m.date, s))}</td><td>{e(m.sender_display)}</td>"
+                f"<td class='subject'>{e(m.subject or '(sin asunto)')}</td></tr>" for m in msgs)
+            body = (f"{back}<h1>{e(label)}</h1><p class='note'>{e(acc.id)} · {e(dict(stats.PERIODS)[period])} · "
+                    f"mostrando {len(msgs)} de {total} (leído ahora de Gmail, no se guarda)</p>"
+                    f"<div class='card'><div class='scroll'><table><tr><th>Fecha</th><th>Remitente</th>"
+                    f"<th>Asunto</th></tr>{rows}</table></div></div>")
+            return page(label, body, csrf)
+
+        def rules_page(self, s: Settings, csrf):
+            parts = ["<h1>Reglas</h1><p class='note'>Solo lectura. Se editan en config/rules/ "
+                     "y con <code>roost learn --apply</code>.</p>"]
+            for a in s.accounts:
+                try:
+                    rules = load_rules(s, a.id)
+                except Exception as ex:
+                    parts.append(f"<div class='card'><h2>{e(a.id)}</h2><p class='error'>{e(str(ex))}</p></div>")
+                    continue
+                rows = "".join(f"<tr><td>{e(r.source)}</td><td>{e(r.kind)}</td><td>{e(r.value)}</td>"
+                               f"<td>{e(r.label)}</td></tr>" for r in rules)
+                parts.append(f"<div class='card'><h2>{e(a.id)} <small>{len(rules)}</small></h2>"
+                             f"<div class='scroll'><table><tr><th>Origen</th><th>Tipo</th><th>Valor</th>"
+                             f"<th>Etiqueta</th></tr>{rows}</table></div></div>")
+            return page("Reglas", "".join(parts), csrf)
+
+    return Handler
+
+
+def _fmt(date_header: str, s: Settings) -> str:
+    try:
+        return datetime.fromisoformat(to_utc_iso(date_header)).astimezone(s.tz).strftime("%d/%m/%Y %H:%M")
+    except ValueError:
+        return ""
+
+
+def serve(s: Settings, host: str = "0.0.0.0") -> int:
+    from roost.config import load_settings
+    app = App(lambda: load_settings(s.base_dir))
+    httpd = ThreadingHTTPServer((host, s.web_port), make_handler(app))
+    httpd.daemon_threads = True
+    log.info("Panel en http://%s:%d (redes permitidas: %s)", host, s.web_port, ", ".join(s.web_allowed_networks))
+    try:
+        httpd.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    return 0

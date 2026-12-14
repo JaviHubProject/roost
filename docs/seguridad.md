@@ -1,0 +1,131 @@
+# Modelo de seguridad
+
+Este documento explica qué protege Roost y qué no. Si algo de aquí no te convence, mejor saberlo antes de darle acceso a tu correo.
+
+## Resumen en cinco frases
+
+1. Roost corre **en tu equipo**. Nadie más, ni los autores, recibe tus datos: no hay servidor central ni telemetría.
+2. Una contraseña de aplicación de Gmail da **acceso completo** al buzón. Roost solo lee cabeceras y añade etiquetas, pero esa credencial permitiría mucho más. Por eso el código es pequeño y auditable.
+3. Los secretos se guardan **cifrados**, pero la clave está **en el mismo equipo**. Eso protege contra fugas accidentales, no contra quien controla el equipo.
+4. **Quien administra el equipo donde instalas Roost puede leer tu correo.** Instálalo solo en un equipo tuyo o de alguien en quien confíes tanto como en tu proveedor de correo.
+5. El panel está pensado para **LAN o Tailscale**, nunca para Internet.
+
+## Qué puede ver el equipo de cada persona
+
+"El servidor" aquí es la máquina donde se ejecuta Roost: tu PC, un mini-PC, una Raspberry Pi o un VPS. Lo que pueden ver ahí:
+
+| Quién | Qué puede ver |
+|---|---|
+| **root**, o cualquier usuario del grupo `docker` (equivale a root) | Todo: la clave y los secretos, así que tus contraseñas de aplicación y, con ellas, **todo tu correo**. También la base de datos, los logs y la memoria de los procesos (asuntos mientras se muestran). |
+| El usuario dueño de `config/` y `data/` | Lo mismo que root respecto a Roost: puede leer la clave y descifrar los secretos. |
+| Otros usuarios sin privilegios del equipo | Nada: `config/` y `data/` tienen permisos `700` y los ficheros `600`. |
+| El proveedor del VPS o del hipervisor | En la práctica, todo lo anterior: puede leer el disco y la memoria de la máquina virtual. |
+| Cualquiera con una copia de `config/` completa | Tus contraseñas de aplicación, porque la clave va dentro. |
+
+Si instalas Roost en el equipo de otra persona, esa persona tiene acceso potencial a todo tu correo. No hay forma técnica de evitarlo con este diseño. Cifrar con una clave que el propio servidor necesita para funcionar no protege frente al administrador de ese servidor.
+
+## Qué guarda Roost en disco
+
+| Fichero | Contenido | Protección |
+|---|---|---|
+| `config/secret.key` | Clave Fernet generada en tu instalación | Permisos `600`. Sin cifrar: es la raíz de confianza. |
+| `config/secrets.enc` | Contraseñas de aplicación, tema y token de ntfy, hash de la contraseña del panel y secreto de sesión | Cifrado con Fernet (AES-128-CBC + HMAC-SHA256) |
+| `config/roost.toml`, `config/rules/` | Direcciones de tus cuentas, reglas, remitentes aprendidos y etiquetas | Permisos `600`/`700`, sin cifrar |
+| `data/roost.db` | Por cada correo clasificado: id de Gmail, cuenta, fecha, **remitente** y etiqueta | Permisos `600`, sin cifrar |
+
+Roost **no guarda** asuntos ni cuerpos de correo. Nunca descarga el cuerpo. Los asuntos solo se piden a Gmail cuando abres la lista de una etiqueta en el panel; se muestran y se descartan.
+
+La contraseña del panel se guarda como hash **scrypt** con sal, nunca en claro.
+
+### Qué protege el cifrado y qué no
+
+Lo que **sí** protege:
+- subir `config/secrets.enc` por error a git, a un issue o a un foro;
+- una copia de seguridad que incluya `secrets.enc` pero no `secret.key`;
+- leer secretos por encima del hombro o con un `cat` accidental.
+
+Lo que **no** protege:
+- quien tenga a la vez `secret.key` y `secrets.enc`;
+- quien tenga root o acceso al grupo `docker` en el equipo;
+- un proceso malicioso que corra con tu usuario.
+
+Por eso conviene **guardar `secret.key` aparte** de las copias de `config/`, o excluirla y volver a introducir las contraseñas si restauras.
+
+## Permisos en Gmail
+
+Roost usa IMAP con contraseñas de aplicación:
+
+- **Alcance real de la credencial**: lectura y escritura de todo el buzón por IMAP (y, con la misma contraseña, envío por SMTP). Google no ofrece contraseñas de aplicación de "solo etiquetar".
+- **Lo que hace el código**:
+  - `SEARCH` y `FETCH` de cabeceras `From`, `Date` y, en el panel, `Subject`, siempre con `BODY.PEEK` para no marcar nada como leído;
+  - `LIST` de etiquetas;
+  - `CREATE` de etiquetas que no existan;
+  - `STORE +X-GM-LABELS` para añadir una etiqueta.
+  
+  No hay código que borre, mueva, archive, marque o envíe. Puedes comprobarlo en `roost/imap.py`, el único módulo que habla con Gmail.
+- La conexión usa TLS con verificación de certificado (`ssl.create_default_context()`).
+- **Revocación**: cada cuenta tiene su propia contraseña de aplicación. Revócala en <https://myaccount.google.com/apppasswords> si dejas de usar Roost o sospechas de una fuga. Cambiar la contraseña principal de Google también revoca las contraseñas de aplicación.
+
+## Panel web
+
+- **Contraseña local** única, sin usuarios ni recuperación por correo. Se cambia con `roost panel-password`, que además cierra todas las sesiones.
+- **Sesión** en una cookie firmada con HMAC-SHA256 (`HttpOnly`, `SameSite=Strict`), con caducidad de `web.session_hours`.
+- **CSRF**: la única acción que cambia estado (cerrar sesión) exige un token; el resto del panel es de solo lectura.
+- **Limitación de intentos**: 5 fallos desde una IP la bloquean 5 minutos. El contador vive en memoria y se reinicia si reinicias el contenedor.
+- **Cabeceras**: CSP estricta (sin JavaScript, sin recursos externos), `X-Frame-Options: DENY`, `no-referrer`, `no-store`. Todo el texto que viene de Gmail se escapa.
+- **Control de red, en dos capas**:
+  1. Docker publica el puerto solo en la IP que eliges (`ROOST_BIND`). Por defecto, `127.0.0.1`.
+  2. La aplicación rechaza con 403 cualquier IP fuera de `web.allowed_networks` (por defecto, redes privadas, loopback y el rango de Tailscale `100.64.0.0/10`).
+
+Limitaciones que debes conocer:
+
+- **Sin HTTPS.** En la LAN la contraseña y la cookie viajan **en claro**: cualquiera que pueda espiar tu red local, por ejemplo una wifi compartida, podría verlas. Por eso la cookie no lleva `Secure`. A través de **Tailscale** el tráfico va cifrado (WireGuard). Si necesitas acceso en LAN en una red no confiable, pon delante un proxy inverso con TLS (Caddy, nginx) o usa solo Tailscale.
+- **Docker se salta el cortafuegos del sistema** (ufw/firewalld): un puerto publicado en `0.0.0.0` queda abierto aunque ufw diga lo contrario. No uses `0.0.0.0` en un equipo con IP pública.
+- El filtro por IP de la aplicación es una **segunda capa**, no la principal. Cuando Docker usa su proxy de espacio de usuario (por ejemplo, conexiones a `127.0.0.1`), la IP que ve el contenedor es la de la pasarela de Docker (`172.x`), que está dentro de las redes permitidas.
+- Todo el que esté en tu tailnet o en tu LAN puede **llegar** a la página de acceso. La contraseña es lo único que lo separa de tus estadísticas y asuntos: usa una larga.
+- **No expongas el panel a Internet** con redirección de puertos ni Tailscale Funnel. No está diseñado ni probado para eso.
+
+## ntfy (alertas y resumen)
+
+Las notificaciones salen de tu equipo hacia el servidor de ntfy que configures (`https://ntfy.sh` por defecto):
+
+- **Qué se envía**:
+  - en las alertas, el id de cuenta, el motivo (la etiqueta o "respuesta a un hilo destacado") y **la dirección del remitente**;
+  - en el resumen, el id de cuenta, los nombres de etiqueta y los recuentos.
+  
+  No se envían asuntos ni cuerpos.
+- **Quién lo ve**: el operador del servidor ntfy, y en `ntfy.sh` público **cualquiera que conozca o adivine el nombre del tema**. El instalador genera un tema aleatorio de 32 caracteres hexadecimales para que no sea adivinable, pero sigue siendo un "secreto compartido" sin autenticación.
+- **Para más privacidad**: [aloja tu propio ntfy](https://docs.ntfy.sh/install/) con control de acceso y configura `ntfy.server` y `ntfy.token`.
+
+## Conexiones de red que hace Roost
+
+- Al servidor IMAP de cada cuenta (`imap.gmail.com:993`).
+- Al servidor ntfy, solo si activas alertas o el resumen.
+- Ninguna más en ejecución: no hay telemetría, comprobación de actualizaciones ni servidor central.
+- Al **construir** la imagen, Docker descarga `python:3.12-slim` de Docker Hub y pip descarga `cryptography` de PyPI. Es la única dependencia y su versión está fijada en `requirements.txt`.
+
+## Logs
+
+`docker compose logs` muestra:
+- ids de cuenta y recuentos;
+- IPs y rutas del panel, sin parámetros, así que no aparecen nombres de etiqueta ni filtros;
+- inicios de sesión fallidos;
+- errores, que pueden incluir la dirección de la cuenta afectada o el nombre de una etiqueta.
+
+No se escriben contraseñas, asuntos ni remitentes. Excepción: la orden `classify -v`, que ejecutas a mano, muestra remitentes en tu terminal.
+
+## Endurecimiento del contenedor
+
+- Corre con un usuario sin privilegios (tu UID, o 1000 si instalas como root).
+- Tiene el sistema de ficheros de solo lectura salvo `config/`, `data/` y `/tmp`.
+- Descarta todas las *capabilities* (`cap_drop: ALL`) y usa `no-new-privileges`.
+
+## Fuera del alcance
+
+- Atacantes con root, con acceso físico al equipo o con malware en él.
+- Compromiso de la cuenta de Google, de Docker Hub, de PyPI o de la imagen base.
+- Disponibilidad: si Roost se para, el correo sigue llegando, solo que sin etiquetar.
+
+## Informar de un problema de seguridad
+
+Abre un aviso privado (*Security advisory*) en el repositorio en lugar de un issue público.

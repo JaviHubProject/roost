@@ -1,0 +1,65 @@
+"""Gmail falso en memoria con la misma interfaz que roost.imap.GmailImap."""
+
+from roost.imap import Message
+
+
+class FakeGmail:
+    def __init__(self, messages: list[Message], starred_threads=(), inbox_uids=None):
+        self.messages = {m.uid: m for m in messages}
+        self.starred_threads = set(starred_threads)
+        self.inbox_uids = inbox_uids  # None = todos los que tienen \Inbox
+        self.selected = None
+        self.readonly = None
+        self.stored = []  # (uid, etiqueta)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        pass
+
+    def list_labels(self):
+        labels = {"INBOX", "[Gmail]/Enviados", "[Gmail]/Destacados"}
+        for m in self.messages.values():
+            labels |= set(m.user_labels)
+        return sorted(labels)
+
+    def select(self, mailbox, readonly=True):
+        self.selected, self.readonly = mailbox, readonly
+        return True
+
+    def select_starred(self):
+        self.selected = "STARRED"
+        return True
+
+    def _in_selected(self):
+        for m in self.messages.values():
+            if self.selected == "INBOX" and "\\Inbox" in m.labels:
+                yield m
+            elif self.selected == "STARRED" and "\\Starred" in m.labels:
+                yield m
+            elif self.selected in m.labels:
+                yield m
+
+    def search(self, *criteria):
+        return [m.uid.encode() for m in self._in_selected()]
+
+    def search_recent_inbox(self, days):
+        return [m.uid.encode() for m in self._in_selected()]
+
+    def fetch(self, uids, with_subject=False):
+        return [self.messages[u.decode()] for u in uids]
+
+    def thread_ids(self, uids):
+        return {self.messages[u.decode()].thrid for u in uids} | self.starred_threads
+
+    def add_label(self, uid, label):
+        assert not self.readonly, "no se puede etiquetar en modo solo lectura"
+        uid = uid.decode() if isinstance(uid, bytes) else uid
+        self.stored.append((uid, label))
+        self.messages[uid].labels.append(label)
+
+
+def msg(uid, sender, labels=("\\Inbox",), thrid=None, date="Mon, 14 Dec 2026 10:00:00 +0000"):
+    return Message(uid=str(uid), msgid=f"g{uid}", thrid=thrid or f"t{uid}", labels=list(labels),
+                   sender=sender, sender_display=sender, subject=f"Asunto {uid}", date=date)

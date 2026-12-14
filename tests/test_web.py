@@ -1,0 +1,216 @@
+import http.client
+import threading
+from datetime import datetime, timezone
+from http.server import ThreadingHTTPServer
+from urllib.parse import urlencode
+from zoneinfo import ZoneInfo
+
+import pytest
+
+from roost import db as dbm
+from roost.config import parse_settings
+from roost.vault import Vault, hash_password
+from roost.web import stats
+from roost.web.auth import Sessions, Throttle, ip_allowed
+from roost.web.server import App, make_handler
+from tests.fakegmail import FakeGmail, msg
+
+PASSWORD = "una-contraseña-larga"
+
+
+class Client:
+    def __init__(self, port):
+        self.port, self.cookie = port, None
+
+    def req(self, method, path, form=None):
+        c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+        headers = {}
+        body = None
+        if form is not None:
+            body = urlencode(form)
+            headers["Content-Type"] = "application/x-www-form-urlencoded"
+        if self.cookie:
+            headers["Cookie"] = self.cookie
+        c.request(method, path, body=body, headers=headers)
+        r = c.getresponse()
+        data = r.read().decode()
+        sc = r.getheader("Set-Cookie")
+        if sc:
+            self.cookie = sc.split(";")[0] if "Max-Age=0" not in sc else None
+        c.close()
+        return r, data
+
+    def login(self, pw=PASSWORD):
+        return self.req("POST", "/login", {"password": pw})
+
+
+@pytest.fixture
+def env(tmp_path):
+    raw = {"account": [{"id": "uno", "email": "uno@example.test"}]}
+    state = {"networks": None}
+
+    def loader():
+        r = dict(raw)
+        if state["networks"]:
+            r["web"] = {"allowed_networks": state["networks"]}
+        return parse_settings(r, tmp_path)
+
+    s = loader()
+    s.config_dir.mkdir(parents=True)
+    v = Vault(s.config_dir)
+    v.create_key()
+    v.set("web.password_hash", hash_password(PASSWORD))
+    db = dbm.connect(s.db_path)
+    now = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    dbm.record(db, "uno", "1", now, "a@x.test", "Compras", "manual", 1)
+    dbm.record(db, "uno", "2", now, "b@x.test", "<script>alert(1)</script>", "manual", 0)
+    db.commit()
+    db.close()
+
+    gmail = FakeGmail([msg(1, "a@x.test", labels=("Compras",))])
+    gmail.messages["1"].subject = "<img src=x onerror=alert(1)>"
+    gmail.messages["1"].date = datetime.now(timezone.utc).strftime("%a, %d %b %Y %H:%M:%S +0000")
+    app = App(loader, opener_factory=lambda vault: (lambda acc: gmail))
+    httpd = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(app))
+    t = threading.Thread(target=httpd.serve_forever, daemon=True)
+    t.start()
+    yield Client(httpd.server_address[1]), state, v
+    httpd.shutdown()
+    httpd.server_close()
+
+
+def test_requires_login(env):
+    c, *_ = env
+    for path in ("/", "/rules", "/label?account=uno&label=Compras"):
+        r, _ = c.req("GET", path)
+        assert r.status == 303 and r.getheader("Location") == "/login"
+
+
+def test_wrong_password(env):
+    c, *_ = env
+    r, body = c.login("mala")
+    assert r.status == 401 and c.cookie is None and "incorrecta" in body
+
+
+def test_login_and_stats_escaped(env):
+    c, *_ = env
+    r, _ = c.login()
+    assert r.status == 303 and c.cookie
+    r, body = c.req("GET", "/?period=7d")
+    assert r.status == 200
+    assert "Compras" in body and "<script>alert(1)</script>" not in body
+    assert "&lt;script&gt;" in body
+    assert "modo simulación" in body
+    assert "default-src 'none'" in r.getheader("Content-Security-Policy")
+    assert r.getheader("Cache-Control") == "no-store"
+
+
+def test_cookie_flags(env):
+    c, *_ = env
+    conn = http.client.HTTPConnection("127.0.0.1", c.port)
+    conn.request("POST", "/login", urlencode({"password": PASSWORD}),
+                 {"Content-Type": "application/x-www-form-urlencoded"})
+    sc = conn.getresponse().getheader("Set-Cookie")
+    assert "HttpOnly" in sc and "SameSite=Strict" in sc
+
+
+def test_label_page_reads_subjects_live_and_escapes(env):
+    c, *_ = env
+    c.login()
+    r, body = c.req("GET", "/label?" + urlencode({"account": "uno", "label": "Compras", "period": "7d"}))
+    assert r.status == 200
+    assert "&lt;img src=x onerror=alert(1)&gt;" in body and "<img src=x" not in body
+    assert "mostrando 1 de 1" in body
+
+
+def test_label_page_rejects_unknown_account_or_bad_label(env):
+    c, *_ = env
+    c.login()
+    _, body = c.req("GET", "/label?account=nadie&label=Compras")
+    assert "no válidas" in body
+    _, body = c.req("GET", "/label?" + urlencode({"account": "uno", "label": "[Gmail]/Todos"}))
+    assert "no válidas" in body
+
+
+def test_logout_needs_csrf(env):
+    c, *_ = env
+    c.login()
+    r, _ = c.req("POST", "/logout", {"csrf": "falso"})
+    assert r.status == 403 and c.cookie
+    _, body = c.req("GET", "/")
+    token = body.split("name='csrf' value='")[1].split("'")[0]
+    r, _ = c.req("POST", "/logout", {"csrf": token})
+    assert r.status == 303 and c.cookie is None
+
+
+def test_network_allowlist(env):
+    c, state, _ = env
+    state["networks"] = ["192.168.0.0/16"]  # 127.0.0.1 queda fuera
+    r, _ = c.req("GET", "/login")
+    assert r.status == 403
+    r, _ = c.login()
+    assert r.status == 403
+
+
+def test_changing_password_invalidates_sessions(env):
+    c, _, vault = env
+    c.login()
+    assert c.req("GET", "/")[0].status == 200
+    vault.delete("web.session_secret")
+    assert c.req("GET", "/")[0].status == 303
+
+
+def test_throttle_blocks_after_failures(env):
+    c, *_ = env
+    for _ in range(5):
+        c.login("mala")
+    r, _ = c.login()  # incluso con la buena
+    assert r.status == 429
+
+
+def test_tampered_cookie_rejected(env):
+    c, *_ = env
+    c.login()
+    c.cookie = c.cookie[:-2] + ("00" if not c.cookie.endswith("00") else "11")
+    assert c.req("GET", "/")[0].status == 303
+
+
+# ---------- unidades ----------
+
+@pytest.mark.parametrize("ip,ok", [
+    ("127.0.0.1", True), ("192.168.1.10", True), ("100.101.102.103", True),
+    ("::ffff:192.168.1.5", True), ("8.8.8.8", False), ("100.128.0.1", False), ("basura", False),
+])
+def test_ip_allowed(ip, ok):
+    from roost.config import DEFAULT_NETWORKS
+    assert ip_allowed(ip, DEFAULT_NETWORKS) is ok
+
+
+def test_session_expiry():
+    s = Sessions(b"k" * 32, hours=1)
+    ck = s.issue(now=1000)
+    assert s.verify(ck, now=1000 + 3599)
+    assert s.verify(ck, now=1000 + 3601) is None
+    assert Sessions(b"otra" * 8, 1).verify(ck, now=1000) is None
+
+
+def test_throttle_unlocks():
+    t = Throttle(limit=2, lock_seconds=60)
+    t.fail("x", now=0)
+    t.fail("x", now=1)
+    assert t.blocked("x", now=2) and not t.blocked("x", now=62)
+
+
+def test_stats_period_and_buckets(tmp_path):
+    db = dbm.connect(tmp_path / "s.db")
+    tz = ZoneInfo("Europe/Madrid")
+    now = datetime(2026, 12, 14, 12, 0, tzinfo=timezone.utc)
+    dbm.record(db, "a", "1", "2026-12-13T23:30:00+00:00", "x@y.test", "L", "manual", 1)  # 14/12 en Madrid
+    dbm.record(db, "a", "2", "2026-12-01T10:00:00+00:00", "x@y.test", "L", "manual", 1)
+    dbm.record(db, "b", "3", "2026-11-20T10:00:00+00:00", "x@y.test", "M", "manual", 1)
+    d = stats.query(db, "7d", tz, now=now)
+    assert d["total"] == 1 and d["series"][0][0] == "2026-12-14"
+    assert stats.query(db, "month", tz, now=now)["total"] == 2
+    d = stats.query(db, "all", tz, now=now)
+    assert d["total"] == 3 and [k for k, _ in d["series"]] == ["2026-12", "2026-11"]
+    assert stats.query(db, "all", tz, account="b", now=now)["total"] == 1

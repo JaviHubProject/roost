@@ -1,0 +1,2 @@
+# Única dependencia en ejecución. Versión fijada para builds reproducibles.
+cryptography==51.0.1

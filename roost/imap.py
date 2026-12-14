@@ -1,0 +1,231 @@
+"""Cliente IMAP mínimo para Gmail (contraseña de aplicación + extensiones X-GM-*).
+
+Solo pide cabeceras (FROM, SUBJECT, DATE) y metadatos de Gmail; nunca descarga
+el cuerpo de los correos. Todas las lecturas usan BODY.PEEK, que no marca como leído.
+"""
+
+from __future__ import annotations
+
+import base64
+import email
+import imaplib
+import re
+import ssl
+from dataclasses import dataclass, field
+
+from roost.classify import decode_header, parse_sender
+
+FETCH_BATCH = 200
+
+
+# ---------- Modified UTF-7 (RFC 3501 §5.1.3) ----------
+
+def utf7_encode(s: str) -> str:
+    out, buf = [], []
+
+    def flush():
+        if buf:
+            b = "".join(buf).encode("utf-16-be")
+            out.append("&" + base64.b64encode(b).decode().rstrip("=").replace("/", ",") + "-")
+            buf.clear()
+
+    for ch in s:
+        if 0x20 <= ord(ch) <= 0x7E:
+            flush()
+            out.append("&-" if ch == "&" else ch)
+        else:
+            buf.append(ch)
+    flush()
+    return "".join(out)
+
+
+def utf7_decode(s: str) -> str:
+    def repl(m):
+        chunk = m.group(1)
+        if chunk == "":
+            return "&"
+        b64 = chunk.replace(",", "/")
+        b64 += "=" * (-len(b64) % 4)
+        return base64.b64decode(b64).decode("utf-16-be")
+
+    return re.sub(r"&([^-]*)-", repl, s)
+
+
+def quote_mailbox(name: str) -> str:
+    enc = utf7_encode(name).replace("\\", "\\\\").replace('"', '\\"')
+    return f'"{enc}"'
+
+
+# ---------- Parseo de respuestas ----------
+
+_LIST_RE = re.compile(rb'\((?P<flags>[^)]*)\) (?:"[^"]*"|NIL) (?P<name>"(?:[^"\\]|\\.)*"|\S+)$')
+_TOKEN_RE = re.compile(r'"((?:[^"\\]|\\.)*)"|(\S+)')
+
+
+def parse_list_line(line: bytes) -> tuple[list[str], str] | None:
+    m = _LIST_RE.search(line)
+    if not m:
+        return None
+    flags = m.group("flags").decode().split()
+    name = m.group("name").decode()
+    if name.startswith('"'):
+        name = re.sub(r"\\(.)", r"\1", name[1:-1])
+    return flags, utf7_decode(name)
+
+
+def parse_gm_labels(meta: str) -> list[str]:
+    m = re.search(r"X-GM-LABELS \((.*?)\)(?: |$|\))", meta)
+    if not m:
+        return []
+    out = []
+    for q, a in _TOKEN_RE.findall(m.group(1)):
+        tok = re.sub(r"\\(.)", r"\1", q) if q else a
+        out.append(utf7_decode(tok))
+    return out
+
+
+@dataclass
+class Message:
+    uid: str
+    msgid: str = ""
+    thrid: str = ""
+    labels: list[str] = field(default_factory=list)
+    sender: str = ""
+    sender_display: str = ""
+    subject: str = ""
+    date: str = ""  # cabecera Date tal cual
+
+    @property
+    def user_labels(self) -> list[str]:
+        """Etiquetas puestas por la persona (las del sistema empiezan por \\)."""
+        return [l for l in self.labels if not l.startswith("\\")]
+
+
+def parse_fetch(resp: list) -> list[Message]:
+    msgs = []
+    for item in resp:
+        if not isinstance(item, tuple):
+            continue
+        meta = item[0].decode(errors="replace")
+        uid = re.search(r"UID (\d+)", meta)
+        if not uid:
+            continue
+        m = Message(uid=uid.group(1))
+        if g := re.search(r"X-GM-MSGID (\d+)", meta):
+            m.msgid = g.group(1)
+        if g := re.search(r"X-GM-THRID (\d+)", meta):
+            m.thrid = g.group(1)
+        m.labels = parse_gm_labels(meta)
+        hdr = email.message_from_bytes(item[1])
+        frm = hdr.get("From", "")
+        m.sender = parse_sender(frm)
+        name, _ = email.utils.parseaddr(decode_header(frm))
+        m.sender_display = f"{name} <{m.sender}>" if name else m.sender
+        m.subject = decode_header(hdr.get("Subject", ""))
+        m.date = hdr.get("Date", "") or ""
+        msgs.append(m)
+    return msgs
+
+
+class ImapError(Exception):
+    pass
+
+
+class GmailImap:
+    """Conexión a una cuenta. Úsala con `with GmailImap(...) as g:`."""
+
+    def __init__(self, host: str, port: int, user: str, password: str, timeout: int = 60):
+        self.host, self.port, self.user = host, port, user
+        self._password = password.replace(" ", "")
+        self.timeout = timeout
+        self.conn: imaplib.IMAP4_SSL | None = None
+        self._known_labels: set[str] | None = None
+
+    def __enter__(self):
+        ctx = ssl.create_default_context()
+        try:
+            self.conn = imaplib.IMAP4_SSL(self.host, self.port, ssl_context=ctx, timeout=self.timeout)
+            self.conn.login(self.user, self._password)
+        except imaplib.IMAP4.error as e:
+            raise ImapError(f"{self.user}: no se pudo iniciar sesión ({e})") from None
+        return self
+
+    def __exit__(self, *exc):
+        try:
+            if self.conn:
+                self.conn.logout()
+        except Exception:
+            pass
+
+    def _ok(self, typ, data, what):
+        if typ != "OK":
+            raise ImapError(f"{what}: {data!r}")
+        return data
+
+    def list_labels(self) -> list[str]:
+        data = self._ok(*self.conn.list(), "LIST")
+        out = []
+        for line in data:
+            if not isinstance(line, bytes):
+                continue
+            parsed = parse_list_line(line)
+            if parsed and "\\Noselect" not in parsed[0]:
+                out.append(parsed[1])
+        self._known_labels = set(out)
+        return out
+
+    def select(self, mailbox: str, readonly: bool = True) -> bool:
+        typ, _ = self.conn.select(quote_mailbox(mailbox), readonly=readonly)
+        return typ == "OK"
+
+    def select_starred(self) -> bool:
+        """Selecciona la carpeta de destacados, sea cual sea el idioma de Gmail."""
+        for line in self._ok(*self.conn.list(), "LIST"):
+            parsed = parse_list_line(line) if isinstance(line, bytes) else None
+            if parsed and "\\Flagged" in parsed[0]:
+                return self.select(parsed[1])
+        return False
+
+    def search(self, *criteria: str) -> list[bytes]:
+        data = self._ok(*self.conn.uid("SEARCH", None, *criteria), "SEARCH")
+        return data[0].split() if data and data[0] else []
+
+    def search_recent_inbox(self, days: int) -> list[bytes]:
+        return self.search("X-GM-RAW", f'"in:inbox newer_than:{int(days)}d"')
+
+    def fetch(self, uids: list[bytes], with_subject: bool = False) -> list[Message]:
+        fields = "FROM DATE SUBJECT" if with_subject else "FROM DATE"
+        out = []
+        for i in range(0, len(uids), FETCH_BATCH):
+            chunk = b",".join(uids[i:i + FETCH_BATCH])
+            data = self._ok(*self.conn.uid(
+                "FETCH", chunk,
+                f"(X-GM-MSGID X-GM-THRID X-GM-LABELS BODY.PEEK[HEADER.FIELDS ({fields})])"), "FETCH")
+            out += parse_fetch(data)
+        return out
+
+    def thread_ids(self, uids: list[bytes]) -> set[str]:
+        out = set()
+        for i in range(0, len(uids), FETCH_BATCH):
+            data = self._ok(*self.conn.uid("FETCH", b",".join(uids[i:i + FETCH_BATCH]), "(X-GM-THRID)"),
+                            "FETCH")
+            for item in data:
+                raw = item[0] if isinstance(item, tuple) else item
+                if isinstance(raw, bytes) and (m := re.search(rb"X-GM-THRID (\d+)", raw)):
+                    out.add(m.group(1).decode())
+        return out
+
+    def ensure_label(self, label: str) -> None:
+        if self._known_labels is None:
+            self.list_labels()
+        parts = label.split("/")
+        for i in range(1, len(parts) + 1):
+            p = "/".join(parts[:i])
+            if p not in self._known_labels:
+                self.conn.create(quote_mailbox(p))  # si ya existe, Gmail responde NO: da igual
+                self._known_labels.add(p)
+
+    def add_label(self, uid: bytes | str, label: str) -> None:
+        uid = uid if isinstance(uid, bytes) else uid.encode()
+        self.ensure_label(label)
+        self._ok(*self.conn.uid("STORE", uid, "+X-GM-LABELS", f"({quote_mailbox(label)})"), "STORE")

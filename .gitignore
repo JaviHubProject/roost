@@ -1,0 +1,36 @@
+# --- Datos locales de cada instalación: NUNCA al repositorio ---
+/config/
+/data/
+.env
+
+# Secretos y claves en cualquier ubicación
+*.key
+*.enc
+*.pem
+secrets*.env
+*.secret
+
+# Bases de datos
+*.db
+*.sqlite
+*.sqlite3
+*.db-journal
+*.db-wal
+*.db-shm
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+*.egg-info/
+.pytest_cache/
+.coverage
+htmlcov/
+build/
+dist/
+
+# Editores / SO
+.idea/
+.vscode/
+.DS_Store

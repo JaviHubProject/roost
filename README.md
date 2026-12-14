@@ -1,0 +1,72 @@
+# Roost
+
+Clasificador de correo de Gmail **autoalojado**. Cada persona lo instala en su propio equipo con Docker: no hay servidor central, cuentas compartidas ni telemetría.
+
+- **Multicuenta**: cada instalación define sus cuentas en `config/`. En el código no hay ni cuentas ni reglas.
+- **Reglas aprendidas**: Roost lee los remitentes que ya tienes etiquetados en cada cuenta y propone reglas. Si un remitente aparece en varias etiquetas, es ambiguo y no se crea regla.
+- **Reglas manuales** por dirección, dominio o expresión regular, que mandan sobre las aprendidas.
+- **Modo simulación** por defecto: no toca Gmail hasta que lo activas.
+- **Panel web local** con contraseña, accesible solo desde la red local o Tailscale: estadísticas por etiqueta y periodo, y lista de asuntos por etiqueta, leída en vivo y sin guardarse.
+- **Alertas y resumen diario** por [ntfy](https://ntfy.sh), configurables en cada instalación.
+- **Secretos cifrados** en disco con una clave que se genera en tu instalación.
+- **Una sola dependencia** en ejecución (`cryptography`). El resto es la biblioteca estándar de Python, para que el código sea fácil de auditar.
+
+## Inicio rápido
+
+```bash
+git clone <url-del-repositorio> roost && cd roost
+./install.sh
+```
+
+El instalador construye la imagen, genera la clave de cifrado y te pide las cuentas, sus contraseñas de aplicación y la contraseña del panel. Opcionalmente configura ntfy. Guía completa en [docs/instalacion.md](docs/instalacion.md).
+
+## Cómo funciona
+
+```
+Gmail (IMAP, contraseña de aplicación)
+   │  solo cabeceras From/Date (y Subject al ver el panel)
+   ▼
+worker ── reglas (config/rules/*.toml) ──► añade la etiqueta en Gmail (modo apply)
+   │                                       └► data/roost.db: fecha, remitente, etiqueta
+   ├─► alertas ntfy (etiquetas que elijas, respuestas a hilos destacados)
+   └─► resumen diario ntfy
+web ── panel con contraseña ── estadísticas de data/roost.db + asuntos leídos en vivo
+```
+
+Lo que hace Roost en Gmail se limita a esto: lee cabeceras sin marcar como leído, crea etiquetas y las añade a los correos de la bandeja de entrada que aún no tienen ninguna etiqueta tuya. No borra, no mueve, no archiva y no envía nada.
+
+## Órdenes
+
+Con Docker: `docker compose run --rm web <orden>`. Sin Docker: `roost <orden>`.
+
+| Orden | Qué hace |
+|---|---|
+| `init` | Crea `config/`, `data/` y la clave de cifrado |
+| `check` | Valida la configuración y muestra el estado |
+| `account add <id> <email>` | Añade una cuenta |
+| `account set-password <id>` | Guarda cifrada su contraseña de aplicación |
+| `account test [id]` | Prueba la conexión IMAP |
+| `learn [-a id] [-v] [--apply]` | Aprende reglas de tus etiquetas (vista previa; `--apply` las guarda) |
+| `rules [-a id]` | Muestra las reglas activas |
+| `classify [-a id] [-v] [--apply\|--simulate]` | Clasifica la bandeja de entrada una vez |
+| `panel-password` | Fija la contraseña del panel y cierra las sesiones abiertas |
+| `secret set ntfy.topic` / `ntfy.token` | Secretos de ntfy |
+| `alerts` / `digest [--dry-run]` | Ejecuta las alertas o el resumen una vez |
+| `serve` / `worker` | Panel web y tareas programadas (los usa docker compose) |
+
+## Desarrollo
+
+```bash
+python3 -m venv .venv && .venv/bin/pip install -e '.[dev]'
+.venv/bin/pytest
+```
+
+Las pruebas usan un Gmail falso en memoria (`tests/fakegmail.py`): no necesitan red ni cuentas reales.
+
+## Seguridad
+
+Lee [docs/seguridad.md](docs/seguridad.md) antes de instalar. Explica qué protege Roost, qué no y qué puede ver quien administra el equipo donde lo instalas.
+
+## Licencia
+
+MIT. Ver [LICENSE](LICENSE).

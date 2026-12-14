@@ -1,0 +1,22 @@
+# Reglas manuales de una cuenta: copia a config/rules/<id-de-cuenta>.toml
+# Se evalúan en orden; gana la primera que coincide. Mandan sobre las aprendidas
+# (config/rules/<id>.learned.toml, que genera `roost learn --apply`).
+#
+# match = "address" -> dirección exacta
+# match = "domain"  -> dominio y sus subdominios
+# match = "regex"   -> expresión regular sobre la dirección (sin distinguir mayúsculas)
+
+[[rule]]
+match = "domain"
+value = "banco-ejemplo.com"
+label = "Finanzas/Banco"
+
+[[rule]]
+match = "address"
+value = "avisos@tienda-ejemplo.com"
+label = "Compras"
+
+[[rule]]
+match = "regex"
+value = "^(no-?reply|notificaciones)@.*\\.ejemplo\\.org$"
+label = "Notificaciones"
