@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "roost"
-version = "0.1.0"
+dynamic = ["version"]
 description = "Clasificador de correo de Gmail autoalojado: reglas aprendidas, panel local y alertas por ntfy."
 readme = "README.md"
 license = { text = "MIT" }
@@ -19,6 +19,9 @@ roost = "roost.cli:main"
 
 [tool.setuptools]
 packages = ["roost", "roost.web"]
+
+[tool.setuptools.dynamic]
+version = { attr = "roost.__version__" }
 
 [tool.setuptools.package-data]
 "roost.web" = ["style.css"]

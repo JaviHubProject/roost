@@ -9,16 +9,18 @@ Clasificador de correo de Gmail **autoalojado**. Cada persona lo instala en su p
 - **Panel web local** con contraseña, accesible solo desde la red local o Tailscale: estadísticas por etiqueta y periodo, y lista de asuntos por etiqueta, leída en vivo y sin guardarse.
 - **Alertas y resumen diario** por [ntfy](https://ntfy.sh), configurables en cada instalación.
 - **Secretos cifrados** en disco con una clave que se genera en tu instalación.
-- **Una sola dependencia** en ejecución (`cryptography`). El resto es la biblioteca estándar de Python, para que el código sea fácil de auditar.
+- **Una sola dependencia directa** en ejecución (`cryptography`), fijada con hash. El resto es la biblioteca estándar de Python, para que el código sea fácil de auditar.
 
 ## Inicio rápido
 
 ```bash
-git clone <url-del-repositorio> roost && cd roost
+git clone https://github.com/JaviHubProject/roost.git && cd roost
 ./install.sh
 ```
 
 El instalador construye la imagen, genera la clave de cifrado y te pide las cuentas, sus contraseñas de aplicación y la contraseña del panel. Opcionalmente configura ntfy. Guía completa en [docs/instalacion.md](docs/instalacion.md).
+
+Requisitos: Linux amd64 o arm64, git y Docker con `docker compose` v2. Detalles en la guía.
 
 ## Cómo funciona
 
@@ -48,7 +50,7 @@ Con Docker: `docker compose run --rm web <orden>`. Sin Docker: `roost <orden>`.
 | `account test [id]` | Prueba la conexión IMAP |
 | `learn [-a id] [-v] [--apply]` | Aprende reglas de tus etiquetas (vista previa; `--apply` las guarda) |
 | `rules [-a id]` | Muestra las reglas activas |
-| `classify [-a id] [-v] [--apply\|--simulate]` | Clasifica la bandeja de entrada una vez |
+| `classify [-a id] [-v] [--apply\|--simulate] [--days N] [--max M]` | Clasifica la bandeja de entrada una vez (`--days` para correo antiguo) |
 | `panel-password` | Fija la contraseña del panel y cierra las sesiones abiertas |
 | `secret set ntfy.topic` / `ntfy.token` | Secretos de ntfy |
 | `alerts` / `digest [--dry-run]` | Ejecuta las alertas o el resumen una vez |
@@ -57,15 +59,19 @@ Con Docker: `docker compose run --rm web <orden>`. Sin Docker: `roost <orden>`.
 ## Desarrollo
 
 ```bash
-python3 -m venv .venv && .venv/bin/pip install -e '.[dev]'
+python3 -m venv .venv
+.venv/bin/pip install --require-hashes -r requirements.txt
+.venv/bin/pip install --no-deps -e . && .venv/bin/pip install pytest
 .venv/bin/pytest
 ```
+
+La integración continua (`.github/workflows/ci.yml`) ejecuta las pruebas con Python 3.11 y 3.12, `shellcheck` sobre `install.sh`, y construye y arranca el contenedor. Los cambios se anotan en [CHANGELOG.md](CHANGELOG.md).
 
 Las pruebas usan un Gmail falso en memoria (`tests/fakegmail.py`): no necesitan red ni cuentas reales.
 
 ## Seguridad
 
-Lee [docs/seguridad.md](docs/seguridad.md) antes de instalar. Explica qué protege Roost, qué no y qué puede ver quien administra el equipo donde lo instalas.
+Lee [docs/seguridad.md](docs/seguridad.md) antes de instalar. Explica qué protege Roost, qué no y qué puede ver quien administra el equipo donde lo instalas. Para informar de una vulnerabilidad, ver [SECURITY.md](SECURITY.md).
 
 ## Licencia
 

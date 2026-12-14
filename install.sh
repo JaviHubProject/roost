@@ -23,7 +23,7 @@ configure_fallback() {
   echo "En modo apply, los correos que no encajen en ninguna regla recibirán esta etiqueta."
   while :; do
     fb=$(ask "Etiqueta" "${current:-Por revisar}")
-    if [[ -z "$fb" || "$fb" == *'"'* || "$fb" == *'\'* || "$fb" == /* || "$fb" == */ || "$fb" == *//* ]]; then
+    if [[ -z "$fb" || "$fb" == *'"'* || "$fb" == *\\* || "$fb" == /* || "$fb" == */ || "$fb" == *//* ]]; then
       warn "Etiqueta no válida (sin comillas ni \\, sin / al principio o al final)."
       continue
     fi

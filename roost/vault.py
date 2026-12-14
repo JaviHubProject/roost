@@ -13,6 +13,8 @@ Ver docs/seguridad.md.
 
 from __future__ import annotations
 
+import contextlib
+import fcntl
 import hashlib
 import hmac
 import json
@@ -44,6 +46,7 @@ class Vault:
     def __init__(self, config_dir: Path):
         self.key_path = config_dir / "secret.key"
         self.data_path = config_dir / "secrets.enc"
+        self.lock_path = config_dir / "secrets.lock"
 
     # --- clave ---
     def exists(self) -> bool:
@@ -75,21 +78,38 @@ class Vault:
             raise VaultError("No se puede descifrar config/secrets.enc con esta clave") from e
 
     def save(self, data: dict) -> None:
+        """Escribe todo el almacén. Para modificarlo usa update(), set() o delete()."""
         token = self._fernet().encrypt(json.dumps(data, sort_keys=True).encode())
         _write_private(self.data_path, token)
+
+    @contextlib.contextmanager
+    def _lock(self):
+        """Bloqueo exclusivo entre procesos (panel, worker y CLI comparten config/)."""
+        self.lock_path.parent.mkdir(parents=True, exist_ok=True)
+        fd = os.open(self.lock_path, os.O_RDWR | os.O_CREAT, 0o600)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            yield
+        finally:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+            os.close(fd)
+
+    def update(self, fn) -> dict:
+        """Lee, aplica fn(datos) y guarda, todo bajo bloqueo: no se pierden escrituras."""
+        with self._lock():
+            d = self.load()
+            fn(d)
+            self.save(d)
+            return d
 
     def get(self, name: str, default=None):
         return self.load().get(name, default)
 
     def set(self, name: str, value) -> None:
-        d = self.load()
-        d[name] = value
-        self.save(d)
+        self.update(lambda d: d.__setitem__(name, value))
 
     def delete(self, name: str) -> None:
-        d = self.load()
-        d.pop(name, None)
-        self.save(d)
+        self.update(lambda d: d.pop(name, None))
 
     # --- nombres de los secretos ---
     @staticmethod
@@ -106,8 +126,7 @@ class Vault:
     def session_secret(self) -> bytes:
         d = self.load()
         if "web.session_secret" not in d:
-            d["web.session_secret"] = _secrets.token_hex(32)
-            self.save(d)
+            d = self.update(lambda d: d.setdefault("web.session_secret", _secrets.token_hex(32)))
         return bytes.fromhex(d["web.session_secret"])
 
 

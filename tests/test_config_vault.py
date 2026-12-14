@@ -121,3 +121,47 @@ def test_password_hash():
     assert not verify_password("x", None)
     assert not verify_password("x", "basura")
     assert hash_password("a") != hash_password("a")
+
+
+def _writer(config_dir, worker, n):
+    v = Vault(Path(config_dir))
+    for i in range(n):
+        v.set(f"w{worker}.{i}", "x")
+
+
+def test_vault_concurrent_writers_do_not_lose_secrets(tmp_path):
+    # Panel (session_secret) y CLI (secret set) pueden escribir a la vez:
+    # ninguna escritura debe perderse.
+    import multiprocessing as mp
+    v = Vault(tmp_path)
+    v.create_key()
+    ctx = mp.get_context("fork")
+    procs = [ctx.Process(target=_writer, args=(str(tmp_path), w, 15)) for w in range(6)]
+    for p in procs:
+        p.start()
+    for p in procs:
+        p.join(30)
+        assert p.exitcode == 0
+    data = v.load()
+    missing = [f"w{w}.{i}" for w in range(6) for i in range(15) if f"w{w}.{i}" not in data]
+    assert missing == []
+
+
+def test_cli_classify_days_and_max_override_only_this_run(home, monkeypatch):
+    import roost.jobs
+    from roost.cli import main
+    monkeypatch.setenv("ROOST_HOME", str(home))
+    assert main(["init"]) == 0
+    assert main(["account", "add", "personal", "alguien@example.test"]) == 0
+    seen = {}
+
+    def fake_classify(s, account, db, opener, apply):
+        seen.update(days=s.lookback_days, max=s.max_per_run, apply=apply)
+        return roost.jobs.ClassifyReport(account.id)
+    monkeypatch.setattr(roost.jobs, "classify_account", fake_classify)
+    assert main(["classify", "--days", "365", "--max", "5000"]) == 0
+    assert seen == {"days": 365, "max": 5000, "apply": False}
+    s = load_settings(home)
+    assert (s.lookback_days, s.max_per_run) == (1, 300)  # config/ intacta
+    with pytest.raises(SystemExit):
+        main(["classify", "--days", "0"])

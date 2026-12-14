@@ -161,6 +161,10 @@ def cmd_classify(args) -> int:
     from roost.jobs import classify_account, default_opener
     s = load_settings()
     apply = s.apply if args.apply is None else args.apply
+    if args.days is not None:
+        s.lookback_days = args.days  # solo para esta ejecución; config/ no cambia
+    if args.max is not None:
+        s.max_per_run = args.max
     opener = default_opener(_vault(s))
     db = dbm.connect(s.db_path)
     rc = 0
@@ -257,8 +261,17 @@ def cmd_worker(args) -> int:
 
 # ---------- parser ----------
 
+def _positive(v: str) -> int:
+    n = int(v)
+    if n < 1:
+        raise argparse.ArgumentTypeError("debe ser un entero >= 1")
+    return n
+
+
 def build_parser() -> argparse.ArgumentParser:
+    from roost import __version__
     p = argparse.ArgumentParser(prog="roost", description="Clasificador de correo de Gmail autoalojado.")
+    p.add_argument("--version", action="version", version=f"roost {__version__}")
     sub = p.add_subparsers(dest="cmd", required=True)
 
     sub.add_parser("init", help="crea config/, data/ y la clave de cifrado").set_defaults(func=cmd_init)
@@ -300,6 +313,8 @@ def build_parser() -> argparse.ArgumentParser:
     g = cl.add_mutually_exclusive_group()
     g.add_argument("--apply", dest="apply", action="store_true", default=None, help="etiqueta en Gmail")
     g.add_argument("--simulate", dest="apply", action="store_false", help="solo informa")
+    cl.add_argument("--days", type=_positive, help="días hacia atrás (sustituye a general.lookback_days)")
+    cl.add_argument("--max", type=_positive, help="máximo de correos por cuenta (sustituye a general.max_per_run)")
     sub.choices["learn"].add_argument("--apply", action="store_true", help="guarda las reglas aprendidas")
 
     sub.add_parser("alerts", help="revisa y envía alertas una vez").set_defaults(func=cmd_alerts)

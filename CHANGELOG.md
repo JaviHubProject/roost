@@ -1,0 +1,22 @@
+# Cambios
+
+Formato basado en [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/). Versionado [SemVer](https://semver.org/lang/es/).
+
+## [Sin publicar]
+
+## [0.1.0]
+
+Primera versión pública.
+
+### Añadido
+- Clasificación de la bandeja de entrada por reglas manuales (dirección, dominio, regex) y reglas aprendidas de los remitentes ya etiquetados; sin regla si un remitente está en varias etiquetas.
+- Etiqueta de fallback ("Por revisar" por defecto), excluida siempre del aprendizaje.
+- Multicuenta, con cuentas y reglas solo en `config/`.
+- Secretos cifrados con una clave generada en cada instalación, con bloqueo entre procesos al escribir.
+- Panel web local con contraseña: estadísticas por etiqueta y periodo, y asuntos leídos en vivo.
+- Alertas y resumen diario por ntfy.
+- `classify --days N --max M` para clasificar correo antiguo en una sola ejecución.
+- Docker, docker compose e instalador para Linux; integración continua y Dependabot.
+
+### Importante
+- Arranca en **modo simulación**: no modifica Gmail hasta que pones `mode = "apply"`.

@@ -37,7 +37,7 @@ priority = "default"          # min, low, default, high, urgent
 # El tema (topic) y el token, si lo hay, son secretos: `roost secret set ntfy.topic`
 
 [web]
-port = 8080
+# port = 8080                 # solo sin Docker. Con Docker, cambia ROOST_PORT y ROOST_BIND en .env
 session_hours = 12
 # Solo se aceptan conexiones desde estas redes (LAN privada y Tailscale por defecto).
 allowed_networks = ["127.0.0.0/8", "::1/128", "10.0.0.0/8", "172.16.0.0/12",

@@ -30,6 +30,7 @@ Si instalas Roost en el equipo de otra persona, esa persona tiene acceso potenci
 |---|---|---|
 | `config/secret.key` | Clave Fernet generada en tu instalación | Permisos `600`. Sin cifrar: es la raíz de confianza. |
 | `config/secrets.enc` | Contraseñas de aplicación, tema y token de ntfy, hash de la contraseña del panel y secreto de sesión | Cifrado con Fernet (AES-128-CBC + HMAC-SHA256) |
+| `config/secrets.lock` | Vacío. Sirve para que panel, worker y CLI no escriban `secrets.enc` a la vez | Permisos `600` |
 | `config/roost.toml`, `config/rules/` | Direcciones de tus cuentas, reglas, remitentes aprendidos y etiquetas | Permisos `600`/`700`, sin cifrar |
 | `data/roost.db` | Por cada correo clasificado: id de Gmail, cuenta, fecha, **remitente** y etiqueta | Permisos `600`, sin cifrar |
 
@@ -71,7 +72,7 @@ Roost usa IMAP con contraseñas de aplicación:
 - **Contraseña local** única, sin usuarios ni recuperación por correo. Se cambia con `roost panel-password`, que además cierra todas las sesiones.
 - **Sesión** en una cookie firmada con HMAC-SHA256 (`HttpOnly`, `SameSite=Strict`), con caducidad de `web.session_hours`.
 - **CSRF**: la única acción que cambia estado (cerrar sesión) exige un token; el resto del panel es de solo lectura.
-- **Limitación de intentos**: 5 fallos desde una IP la bloquean 5 minutos. El contador vive en memoria y se reinicia si reinicias el contenedor.
+- **Limitación de intentos**: 5 fallos desde una IP la bloquean 5 minutos. El contador vive en memoria y se reinicia si reinicias el contenedor. Cuando Docker usa su proxy de espacio de usuario (ver más abajo), todas las conexiones llegan con la IP de la pasarela de Docker. En ese caso el límite es **común para todos**: cualquiera que llegue a la página de acceso puede bloquear el panel durante 5 minutos fallando a propósito. Es una molestia, no una fuga, y reiniciar `web` lo desbloquea.
 - **Cabeceras**: CSP estricta (sin JavaScript, sin recursos externos), `X-Frame-Options: DENY`, `no-referrer`, `no-store`. Todo el texto que viene de Gmail se escapa.
 - **Control de red, en dos capas**:
   1. Docker publica el puerto solo en la IP que eliges (`ROOST_BIND`). Por defecto, `127.0.0.1`.
@@ -102,7 +103,9 @@ Las notificaciones salen de tu equipo hacia el servidor de ntfy que configures (
 - Al servidor IMAP de cada cuenta (`imap.gmail.com:993`).
 - Al servidor ntfy, solo si activas alertas o el resumen.
 - Ninguna más en ejecución: no hay telemetría, comprobación de actualizaciones ni servidor central.
-- Al **construir** la imagen, Docker descarga `python:3.12-slim` de Docker Hub y pip descarga `cryptography` de PyPI. Es la única dependencia y su versión está fijada en `requirements.txt`.
+- Al **construir** la imagen, Docker descarga `python:3.12-slim` de Docker Hub y pip descarga `cryptography` (y sus dependencias `cffi` y `pycparser`) de PyPI.
+  - La imagen base está fijada por **digest** en el `Dockerfile`, y las dependencias por versión y **hash SHA-256** en `requirements.txt` (`pip install --require-hashes`). Si alguien sustituyera un paquete o la imagen en el registro, el build fallaría en lugar de instalar algo distinto.
+  - Las actualizaciones las propone Dependabot como cambios revisables del repositorio, y la integración continua las prueba antes de aceptarlas.
 
 ## Logs
 
@@ -128,4 +131,4 @@ No se escriben contraseñas, asuntos ni remitentes. Excepción: la orden `classi
 
 ## Informar de un problema de seguridad
 
-Abre un aviso privado (*Security advisory*) en el repositorio en lugar de un issue público.
+Sigue [SECURITY.md](../SECURITY.md): aviso privado en GitHub (*Security → Report a vulnerability*), nunca un issue público.

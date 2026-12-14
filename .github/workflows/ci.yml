@@ -1,0 +1,70 @@
+# Integración continua: pruebas, shellcheck y build + arranque del contenedor.
+# Las actions se fijan por SHA de commit (auditables); Dependabot propone las actualizaciones.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python: ["3.11", "3.12"]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Instalar dependencias (con hashes) y Roost
+        run: |
+          python -m pip install --require-hashes -r requirements.txt
+          python -m pip install --no-deps -e .
+          python -m pip install pytest
+      - name: Pruebas
+        run: python -m pytest -q
+
+  shellcheck:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: shellcheck install.sh
+        run: shellcheck install.sh
+
+  docker:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Construir la imagen
+        run: docker compose build
+      - name: Arrancar el panel y comprobar que responde
+        run: |
+          mkdir -p config data
+          printf 'ROOST_UID=%s\nROOST_GID=%s\nROOST_BIND=127.0.0.1\nROOST_PORT=8080\n' "$(id -u)" "$(id -g)" > .env
+          docker compose run --rm web --version
+          docker compose run --rm web init
+          docker compose run --rm web check
+          docker compose up -d web
+          for i in $(seq 1 30); do
+            if curl -fsS -o /dev/null http://127.0.0.1:8080/login; then echo "Panel OK"; break; fi
+            sleep 2
+          done
+          curl -fsS http://127.0.0.1:8080/login | grep -q "roost panel-password"
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8080/)" = "303"
+      - name: Logs si falla
+        if: failure()
+        run: docker compose logs
+      - name: Parar
+        if: always()
+        run: docker compose down

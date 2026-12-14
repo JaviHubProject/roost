@@ -2,11 +2,15 @@
 
 ## Requisitos
 
-- Linux con Docker Engine y el plugin `docker compose` (v2).
+- **Linux** en **amd64 (x86_64) o arm64**, por ejemplo una Raspberry Pi 4/5 con sistema de 64 bits. En ARM de 32 bits (armv7) el build falla: una dependencia (`cffi`) no publica binarios para esa arquitectura y la imagen no incluye compilador.
+- **git**.
+- **Docker Engine** y el plugin **`docker compose` v2**. Comprueba que `docker compose version` funciona. En Debian y Ubuntu, el paquete `docker.io` de la distribución puede venir sin el plugin; sigue la [guía oficial de Docker](https://docs.docker.com/engine/install/).
+- Tu usuario debe poder usar Docker: ser root o estar en el grupo `docker`. **Estar en el grupo `docker` equivale a ser root** en ese equipo; ver [seguridad.md](seguridad.md).
+- **Acceso a Internet al construir la imagen**, para descargar la imagen de Python y las dependencias. Una vez instalado, solo necesita llegar a Gmail y, si lo usas, a ntfy.
 - Una o varias cuentas de Gmail con:
   - **verificación en dos pasos** activada (Google lo exige para crear contraseñas de aplicación);
   - **IMAP** activado (Gmail → Ajustes → *Reenvío y correo POP/IMAP*);
-  - una **contraseña de aplicación** creada en <https://myaccount.google.com/apppasswords>.
+  - una **contraseña de aplicación** creada en <https://myaccount.google.com/apppasswords>. Te recomendamos una por cuenta y por instalación, con un nombre reconocible: así puedes revocarla sin afectar a nada más.
 - Opcional: [Tailscale](https://tailscale.com) para abrir el panel fuera de casa y la app de [ntfy](https://ntfy.sh) para recibir avisos.
 
 > Las cuentas gestionadas por una organización (Google Workspace) pueden tener desactivadas las contraseñas de aplicación o IMAP. Google también puede cambiar en el futuro su política sobre estas contraseñas. Si eso ocurre, Roost no podrá conectarse.
@@ -14,7 +18,7 @@
 ## Instalación con el instalador
 
 ```bash
-git clone <url-del-repositorio> roost
+git clone https://github.com/JaviHubProject/roost.git
 cd roost
 ./install.sh
 ```
@@ -32,6 +36,24 @@ El instalador:
 9. Opcionalmente genera un tema aleatorio de ntfy y activa las alertas y el resumen.
 
 Puedes volver a ejecutarlo: no regenera la clave ni borra secretos.
+
+## Comprobar que funciona
+
+Después de `docker compose up -d`:
+
+```bash
+docker compose ps                 # web debe pasar a "healthy" (tarda hasta un minuto)
+docker compose logs worker        # una línea por cuenta y vuelta, cada 10 minutos
+docker compose run --rm web check # configuración, contraseñas, reglas y ntfy
+```
+
+En los logs del worker deberías ver algo así por cada cuenta:
+
+```
+INFO personal: 12 vistos, 7 clasificados (simulación)
+```
+
+Abre el panel en `http://<ROOST_BIND>:<ROOST_PORT>` (lo tienes en `.env`) y entra con la contraseña que fijaste.
 
 ## Primeros pasos tras instalar
 
@@ -52,6 +74,21 @@ docker compose up -d
 ```
 
 El worker recarga `config/` en cada vuelta: no hace falta reiniciarlo después de cambiar reglas o ajustes. El panel lee la configuración en cada petición.
+
+### Correo antiguo
+
+El worker solo revisa los últimos `general.lookback_days` días de la bandeja de entrada (1 por defecto). Lo anterior no se toca. Para clasificar el correo antiguo una sola vez, sin cambiar la configuración:
+
+```bash
+docker compose run --rm web classify --days 365 --max 5000 -v           # vista previa
+docker compose run --rm web classify --days 365 --max 5000 --apply      # aplicar
+```
+
+Haz siempre antes la vista previa: con `--apply`, todo lo que no encaje en una regla recibirá la etiqueta de fallback.
+
+### Volver a aprender
+
+El aprendizaje no es automático. Repite `learn` y `learn --apply` cuando reorganices tus etiquetas o tras unas semanas de uso: las correcciones que hagas a mano en Gmail se convierten en reglas nuevas.
 
 ## Reglas
 
@@ -83,6 +120,7 @@ Todo está en `config/roost.toml` y comentado en `examples/roost.example.toml`. 
 |---|---|
 | `general.mode` | `simulate` o `apply` |
 | `general.fallback_label` | Etiqueta que reciben en modo apply los correos sin regla (vacío = no tocar) |
+| `general.lookback_days` | Días hacia atrás que revisa el worker en cada vuelta |
 | `general.timezone` | Para el resumen diario y el panel |
 | `alerts.labels` | Avisar de correo nuevo con estas etiquetas |
 | `alerts.starred_replies` | Avisar si responden a un hilo que tienes destacado |
@@ -90,7 +128,7 @@ Todo está en `config/roost.toml` y comentado en `examples/roost.example.toml`. 
 | `ntfy.server` | `https://ntfy.sh` o tu propio servidor |
 | `web.allowed_networks` | Redes desde las que se acepta el panel |
 
-Dentro de Docker el panel siempre escucha en el puerto 8080 del contenedor. Para cambiar el puerto o la IP del equipo, edita `ROOST_PORT` y `ROOST_BIND` en `.env` y ejecuta `docker compose up -d`.
+Dentro de Docker el panel siempre escucha en el puerto 8080 del contenedor, y `web.port` no tiene efecto. Para cambiar el puerto o la IP del equipo, edita `ROOST_PORT` y `ROOST_BIND` en `.env` y ejecuta `docker compose up -d`.
 
 ### Panel en LAN y en Tailscale a la vez
 
@@ -104,17 +142,52 @@ services:
       - "100.x.y.z:8080:8080"      # tu IP de Tailscale
 ```
 
-Si escuchas en la IP de Tailscale y Docker arranca antes que Tailscale al encender el equipo, el contenedor puede fallar con *cannot assign requested address*. Ejecuta `docker compose up -d` cuando Tailscale esté activo, o haz que el servicio de Docker arranque después de `tailscaled`.
-
 ## ntfy
 
 1. Instala la app de ntfy y suscríbete al tema que generó el instalador, o crea uno con `docker compose run --rm web secret set ntfy.topic`.
 2. Si tu servidor ntfy exige autenticación: `docker compose run --rm web secret set ntfy.token`.
 3. Prueba el envío: `docker compose run --rm web digest`.
 
+Dos comportamientos que conviene conocer:
+
+- **La primera pasada de alertas no avisa.** Marca como vistos los correos que ya había, para no mandarte decenas de avisos al instalar. A partir de la segunda pasada (`alerts.every_minutes`, 5 por defecto), solo avisa del correo nuevo.
+- **El resumen diario puede salir el mismo día de la instalación.** Si arrancas después de `digest.time`, se envía en la primera vuelta del worker; desde el día siguiente sale a su hora.
+
+## Problemas frecuentes
+
+| Síntoma | Causa y solución |
+|---|---|
+| `AUTHENTICATIONFAILED` en `account test` | IMAP desactivado en Gmail, contraseña de aplicación mal copiada o revocada. Vuelve a guardarla con `docker compose run --rm web account set-password <id>`; los espacios se ignoran. |
+| `Application-specific password required` o no aparece la opción de contraseñas de aplicación | Falta la verificación en dos pasos, o la cuenta es de una organización que no las permite. |
+| `docker compose up` falla con *port is already allocated* | Otro servicio usa ese puerto. Cambia `ROOST_PORT` en `.env`. |
+| `cannot assign requested address` al arrancar `web` | `ROOST_BIND` es una IP que aún no existe, típicamente la de Tailscale cuando Docker arranca antes que `tailscaled`. Ejecuta `docker compose up -d` cuando Tailscale esté activo, o haz que el servicio de Docker arranque después de `tailscaled`. |
+| El panel responde **403** | Tu IP no está en `web.allowed_networks`. |
+| El panel dice "Demasiados intentos" | 5 contraseñas fallidas bloquean 5 minutos. Detrás del proxy de Docker todas las conexiones pueden llegar con la misma IP, y entonces el bloqueo afecta a todos; ver [seguridad.md](seguridad.md). Reiniciar `web` lo desbloquea. |
+| Contraseña del panel olvidada | `docker compose run --rm web panel-password`; cierra además todas las sesiones. |
+| `Permission denied` en `config/` o `data/` (Fedora, RHEL, Rocky… con **SELinux**) | Los volúmenes necesitan etiqueta SELinux. Crea `docker-compose.override.yml` con el contenido de abajo. |
+| Error de build en una Raspberry Pi | Probablemente es un sistema de 32 bits: hace falta uno de 64 bits (arm64). |
+
+Override para SELinux:
+
+```yaml
+services:
+  web:
+    volumes: ["./config:/roost/config:Z", "./data:/roost/data:Z"]
+  worker:
+    volumes: ["./config:/roost/config:Z", "./data:/roost/data:Z"]
+```
+
 ## Copias de seguridad
 
 Guarda `config/` y, si quieres el histórico de estadísticas, `data/`. **No guardes `config/secret.key` junto a `config/secrets.enc`** en el mismo sitio: quien tenga los dos puede descifrar tus contraseñas. Ver [seguridad.md](seguridad.md).
+
+Para **restaurar**:
+
+1. Clona el repositorio y copia `config/` (y `data/` si la guardaste) en su carpeta, antes de ejecutar el instalador.
+2. Copia `secret.key` a `config/secret.key`, con permisos `600`.
+3. Ejecuta `./install.sh`: detecta la configuración existente y no la sobrescribe.
+
+Si **has perdido `secret.key`**, `secrets.enc` ya no se puede descifrar. Borra `config/secrets.enc`, ejecuta `docker compose run --rm web init` para generar una clave nueva y vuelve a introducir las contraseñas de aplicación, la del panel y el tema de ntfy. Tus reglas y estadísticas no se pierden.
 
 ## Actualizar
 
@@ -123,6 +196,8 @@ git pull
 docker compose build
 docker compose up -d
 ```
+
+La imagen base y las dependencias están fijadas por digest y por hash. Las actualizaciones llegan como cambios del repositorio, revisados, y no cada vez que reconstruyes. Mira `CHANGELOG.md` antes de actualizar.
 
 ## Desinstalar
 
@@ -136,8 +211,12 @@ Después **revoca las contraseñas de aplicación** en <https://myaccount.google
 ## Sin Docker
 
 ```bash
-python3 -m venv .venv && .venv/bin/pip install .
+python3 -m venv .venv
+.venv/bin/pip install --require-hashes -r requirements.txt
+.venv/bin/pip install --no-deps .
 export ROOST_HOME=$PWD
 .venv/bin/roost init
 # ...mismas órdenes; ejecuta `roost serve` y `roost worker` con systemd o similar
 ```
+
+Sin Docker, el puerto del panel es `web.port` (8080 por defecto) y escucha en todas las interfaces salvo que uses `roost serve --host <IP>`.

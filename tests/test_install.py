@@ -68,8 +68,8 @@ def test_first_install_custom_label_updates_fallback_and_ignore(cfg):
 
 
 def test_invalid_answers_are_asked_again(cfg):
-    r = configure(cfg, 1, '"mal"\n/mala\nmala/\nA//B\nBuena\n')
-    assert r.stdout.count("no válida") == 4
+    r = configure(cfg, 1, '"mal"\n/mala\nmala/\nA//B\ncon\\barra\nBuena\n')
+    assert r.stdout.count("no válida") == 5
     assert toml(cfg)["general"]["fallback_label"] == "Buena"
 
 
