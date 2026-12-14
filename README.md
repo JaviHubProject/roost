@@ -65,7 +65,7 @@ python3 -m venv .venv
 .venv/bin/pytest
 ```
 
-La integración continua (`.github/workflows/ci.yml`) ejecuta las pruebas con Python 3.11 y 3.12, `shellcheck` sobre `install.sh`, y construye y arranca el contenedor. Los cambios se anotan en [CHANGELOG.md](CHANGELOG.md).
+La integración continua (`.github/workflows/ci.yml`) ejecuta las pruebas con Python 3.11, 3.12 y 3.15 (la versión de la imagen Docker), `shellcheck` sobre `install.sh`, y construye y arranca el contenedor. Los cambios se anotan en [CHANGELOG.md](CHANGELOG.md).
 
 Las pruebas usan un Gmail falso en memoria (`tests/fakegmail.py`): no necesitan red ni cuentas reales.
 

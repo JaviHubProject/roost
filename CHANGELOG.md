@@ -4,6 +4,9 @@ Formato basado en [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/). V
 
 ## [Sin publicar]
 
+### Cambiado
+- Imagen Docker basada en `python:3.15-slim` (antes 3.12); las pruebas de CI incluyen Python 3.15.
+
 ## [0.1.0] - 2026-12-14
 
 Primera versión pública.

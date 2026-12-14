@@ -103,7 +103,7 @@ Las notificaciones salen de tu equipo hacia el servidor de ntfy que configures (
 - Al servidor IMAP de cada cuenta (`imap.gmail.com:993`).
 - Al servidor ntfy, solo si activas alertas o el resumen.
 - Ninguna más en ejecución: no hay telemetría, comprobación de actualizaciones ni servidor central.
-- Al **construir** la imagen, Docker descarga `python:3.12-slim` de Docker Hub y pip descarga `cryptography` (y sus dependencias `cffi` y `pycparser`) de PyPI.
+- Al **construir** la imagen, Docker descarga `python:3.15-slim` de Docker Hub y pip descarga `cryptography` (y sus dependencias `cffi` y `pycparser`) de PyPI.
   - La imagen base está fijada por **digest** en el `Dockerfile`, y las dependencias por versión y **hash SHA-256** en `requirements.txt` (`pip install --require-hashes`). Si alguien sustituyera un paquete o la imagen en el registro, el build fallaría en lugar de instalar algo distinto.
   - Las actualizaciones las propone Dependabot como cambios revisables del repositorio, y la integración continua las prueba antes de aceptarlas.
 
