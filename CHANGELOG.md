@@ -4,6 +4,8 @@ Formato basado en [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/). V
 
 ## [Sin publicar]
 
+## [0.2.0] - 2026-12-15
+
 ### Añadido
 - Logos de Roost en el panel: logo en la cabecera, favicon, icono de pantalla de inicio (apple-touch-icon) y manifest con iconos `any` y `maskable`. Se generan con `scripts/iconos.py`.
 - Página *Cuentas* en el panel: añadir cuentas y guardar o cambiar su contraseña de aplicación, con prueba de conexión. Cada cambio pide de nuevo la contraseña del panel.
@@ -12,6 +14,10 @@ Formato basado en [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/). V
 - El aprendizaje elige la subetiqueta cuando un remitente está en una etiqueta y su subetiqueta (`Compras` y `Compras/Tiendas`) y la subetiqueta reúne al menos el 90 % de sus correos. Antes no se creaba regla.
 - Las estadísticas del panel cuentan en vivo desde Gmail los correos de cada etiqueta en el periodo y la cuenta elegidos, con caché de 5 minutos, y muestran la hora de la última consulta. Lo clasificado por Roost se muestra aparte.
 - Imagen Docker basada en `python:3.15-slim` (antes 3.12); las pruebas de CI incluyen Python 3.15.
+
+### Importante
+- El panel ya no es solo de lectura: la página *Cuentas* guarda contraseñas de aplicación. Hazlo conectado por Tailscale; por la LAN sin Tailscale viajan sin cifrar. Ver `docs/seguridad.md`.
+- Al actualizar, reconstruye la imagen (`docker compose up -d --build`) y vuelve a ejecutar `learn --apply` para aprovechar el aprendizaje de subetiquetas.
 
 ## [0.1.0] - 2026-12-14
 
@@ -30,5 +36,6 @@ Primera versión pública.
 ### Importante
 - Arranca en **modo simulación**: no modifica Gmail hasta que pones `mode = "apply"`.
 
-[Sin publicar]: https://github.com/JaviHubProject/roost/compare/v0.1.0...HEAD
+[Sin publicar]: https://github.com/JaviHubProject/roost/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/JaviHubProject/roost/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/JaviHubProject/roost/releases/tag/v0.1.0
