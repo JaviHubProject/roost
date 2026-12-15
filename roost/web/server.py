@@ -51,7 +51,7 @@ e = html.escape
 STATIC = {
     "/style.css": ("style.css", "text/css; charset=utf-8"),
     "/app.js": ("app.js", "text/javascript; charset=utf-8"),
-    "/logo.png": ("icons/logo-64.png", "image/png"),
+    "/logo.png": ("icons/loader-160.png", "image/png"),  # cabecera: el pájaro blanco, sin fondo
     "/loader.png": ("icons/loader-160.png", "image/png"),
     "/favicon.ico": ("icons/favicon.ico", "image/x-icon"),
     "/favicon-32.png": ("icons/favicon-32.png", "image/png"),
@@ -116,7 +116,7 @@ def page_open(title: str, csrf: str | None = None, active: str = "") -> str:
             f"<meta name='viewport' content='width=device-width,initial-scale=1'>"
             f"<title>{e(title)} · Roost</title><link rel='stylesheet' href='{ASSETS['style.css']}'>{HEAD_ICONS}</head>"
             f"<body><div class='wrap'><header><a class='brand' href='/'>"
-            f"<img class='logo' src='/logo.png' alt='' width='34' height='34'><b>Roost</b></a>{nav}</header>")
+            f"<img class='logo' src='/logo.png' alt='' width='34' height='28'><b>Roost</b></a>{nav}</header>")
 
 
 PAGE_CLOSE = "</div></body></html>"
@@ -546,7 +546,9 @@ def make_handler(app: App):
                 """Tarjeta de cristal de «Por revisar»: el correo y el formulario para elegir su etiqueta."""
                 fields = "".join(f"<input type='hidden' name='{k}' value='{e(v)}'>" for k, v in (
                     ("csrf", csrf), ("account", acc.id), ("uid", m.uid), ("msgid", m.msgid), ("period", period)))
-                who = m.sender_display or m.sender or "?"
+                # sender_display es «Nombre <dirección>»: arriba solo el nombre, la dirección va debajo.
+                who = m.sender_display.removesuffix(f" <{m.sender}>") if m.sender else m.sender_display
+                who = who or m.sender or "?"
                 initial = next((ch for ch in who if ch.isalnum()), "?").upper()
                 sid = f"r{e(m.uid)}"
                 return (f"<article class='glass review-item' aria-labelledby='{sid}'>"

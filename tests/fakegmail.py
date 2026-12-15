@@ -35,8 +35,8 @@ class FakeGmail:
         self.selected = "STARRED"
         return True
 
-    def select_all_mail(self):
-        self.selected = "ALL"
+    def select_all_mail(self, readonly=True):
+        self.selected, self.readonly = "ALL", readonly
         return True
 
     def _in_selected(self):
@@ -51,7 +51,10 @@ class FakeGmail:
                 yield m
 
     def search(self, *criteria):
-        return [m.uid.encode() for m in self._in_selected()]
+        found = list(self._in_selected())
+        if len(criteria) == 2 and criteria[0] == "X-GM-MSGID":
+            found = [m for m in found if m.msgid == criteria[1]]
+        return [m.uid.encode() for m in found]
 
     def search_recent_inbox(self, days):
         return [m.uid.encode() for m in self._in_selected()]
@@ -73,6 +76,8 @@ class FakeGmail:
     def remove_label(self, uid, label):
         assert not self.readonly, "no se puede quitar una etiqueta en modo solo lectura"
         uid = uid.decode() if isinstance(uid, bytes) else uid
+        if label == self.selected:
+            return  # Gmail responde OK pero no quita la etiqueta de la carpeta abierta
         self.removed.append((uid, label))
         self.messages[uid].labels.remove(label)
 

@@ -1,15 +1,15 @@
 """Genera los iconos del panel a partir de los originales en alta resolución.
 
 Uso (necesita Pillow, que no es dependencia de Roost):
-    python scripts/iconos.py RoostIco.png RoostLogo.png
+    python scripts/iconos.py RoostIco.png
 
 - RoostIco.png: pájaro blanco sobre fondo transparente. Se pone sobre el azul
   del logo para el favicon y los iconos de la app; blanco sobre transparente
   no se vería en una pestaña con tema claro, e iOS rellena de negro la
   transparencia del apple-touch-icon.
-- RoostLogo.png: logo completo (cuadrado redondeado azul) para la cabecera.
 - loader-160.png: RoostIco.png tal cual (blanco sobre transparente) para la
-  animación de carga; el panel es oscuro, así que no necesita fondo.
+  animación de carga y el logo de la cabecera; el panel es oscuro, así que no
+  necesita fondo.
 
 Escribe en roost/web/icons/.
 """
@@ -54,7 +54,7 @@ def save(im: Image.Image, name: str, **kw) -> None:
     print(f"{path.relative_to(OUT.parent.parent.parent)}  {im.width}x{im.height}  {path.stat().st_size} B")
 
 
-def main(ico: str, logo: str) -> int:
+def main(ico: str) -> int:
     OUT.mkdir(exist_ok=True)
     g = glyph(Path(ico))
     # Favicon: cuadrado redondeado con margen, visible en temas claros y oscuros.
@@ -68,9 +68,7 @@ def main(ico: str, logo: str) -> int:
     for size in (192, 512):
         save(on_background(g, size, fill=0.72, radius=0.22), f"icon-{size}.png")
     save(on_background(g, 512, fill=0.58, radius=0), "icon-maskable-512.png")
-    # Cabecera: el logo completo a 64 px (se muestra a 32 px; nítido en pantallas de alta densidad).
-    save(resize(Image.open(logo).convert("RGBA"), (64, 64)), "logo-64.png")
-    # Animación de carga: el pájaro sin fondo a 160 px (se muestra a 80 px).
+    # Animación de carga y cabecera: el pájaro sin fondo a 160 px (se muestra a 80 y 28 px de alto).
     w, h = g.size
     scale = 160 / max(w, h)
     save(resize(g, (round(w * scale), round(h * scale))), "loader-160.png")
@@ -78,7 +76,7 @@ def main(ico: str, logo: str) -> int:
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 3:
+    if len(sys.argv) != 2:
         print(__doc__)
         sys.exit(2)
-    sys.exit(main(sys.argv[1], sys.argv[2]))
+    sys.exit(main(sys.argv[1]))

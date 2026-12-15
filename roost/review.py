@@ -50,8 +50,17 @@ def reclassify(s: Settings, account: Account, opener: Opener, db, uid: str, msgi
         m = found[0]
         if (m.msgid or "") != msgid:
             raise ReviewError("El correo ha cambiado desde que se cargó la página. Recárgala.")
-        g.add_label(m.uid, label)
-        g.remove_label(m.uid, s.fallback_label)
+        if not m.msgid:
+            raise ReviewError("Gmail no identifica este correo; clasifícalo desde Gmail.")
+        # Gmail no quita por IMAP la etiqueta de la carpeta abierta (responde OK y no hace nada):
+        # las etiquetas se cambian desde «Todos», localizando el correo por su X-GM-MSGID.
+        if not g.select_all_mail(readonly=False):
+            raise ReviewError("No se pudo abrir «Todos» en Gmail.")
+        uids = g.search("X-GM-MSGID", m.msgid)
+        if not uids:
+            raise ReviewError("Ese correo ya no está en Gmail.")
+        g.add_label(uids[0], label)
+        g.remove_label(uids[0], s.fallback_label)
     if m.msgid:
         dbm.record(db, account.id, m.msgid, to_utc_iso(m.date), m.sender, label, "manual", 1)
         db.commit()
