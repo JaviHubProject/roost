@@ -12,11 +12,20 @@ document.addEventListener("change", (ev) => {
   document.querySelectorAll("input[type=checkbox][name='" + todos.dataset.todos + "'][form]")
     .forEach((c) => { c.checked = todos.checked; });
 });
-// Filtros del móvil (form.filterbar): al elegir en un desplegable se aplica sin pulsar nada más.
-// La página nueva sale al momento con la animación de carga, así que no hace falta otra capa.
-document.addEventListener("change", (ev) => {
-  const sel = ev.target.closest("form.filterbar select");
-  if (sel) sel.form.submit();
+// Menús de filtros del móvil (details.dd): solo uno abierto; se cierran al tocar fuera o con Esc.
+// Sin JavaScript también funcionan (son <details> con enlaces); esto solo los hace más cómodos.
+document.addEventListener("toggle", (ev) => {
+  const d = ev.target;
+  if (!(d instanceof HTMLDetailsElement) || !d.classList.contains("dd") || !d.open) return;
+  document.querySelectorAll("details.dd[open]").forEach((o) => { if (o !== d) o.open = false; });
+}, true);
+document.addEventListener("click", (ev) => {
+  if (!ev.target.closest("details.dd")) document.querySelectorAll("details.dd[open]").forEach((o) => { o.open = false; });
+});
+document.addEventListener("keydown", (ev) => {
+  if (ev.key !== "Escape") return;
+  const open = document.querySelector("details.dd[open]");
+  if (open) { open.open = false; open.querySelector("summary").focus(); }
 });
 document.addEventListener("click", (ev) => {
   const fila = ev.target.closest("table.subjects tr");

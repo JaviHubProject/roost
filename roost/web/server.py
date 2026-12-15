@@ -208,18 +208,20 @@ def move_account(s: Settings, account_id: str, step: int) -> bool:
     return True
 
 
-def filter_bar(action: str, hidden: dict, groups) -> str:
-    """Filtros en una sola fila de desplegables, para el móvil (en escritorio se ven las píldoras).
-    `groups`: [(nombre, título, [(valor, texto)], valor actual)]. Al cambiar uno, app.js envía el
-    formulario (GET); sin JavaScript hay un botón «Aplicar»."""
-    fields = "".join(f"<input type='hidden' name='{e(k)}' value='{e(v)}'>" for k, v in hidden.items() if v)
-    for name, title, options, current in groups:
-        opts = "".join(f"<option value='{e(v)}'{' selected' if v == current else ''}>{e(t)}</option>"
-                       for v, t in options)
-        fields += (f"<label><span class='lbl'>{e(title)}</span><span class='glass-select'>"
-                   f"<select name='{e(name)}' aria-label='{e(title)}'>{opts}</select></span></label>")
-    return (f"<form class='filterbar n{len(groups)}' method='get' action='{e(action)}'>{fields}"
-            f"<noscript><button>Aplicar</button></noscript></form>")
+def filter_bar(groups) -> str:
+    """Filtros en una sola fila de menús desplegables, para el móvil (en escritorio se ven las píldoras).
+    Son menús propios con el estilo de cristal del panel, no el selector del sistema: un <details> por
+    grupo con enlaces normales, así que funcionan sin JavaScript (app.js solo cierra los demás al abrir
+    uno y lo cierra al tocar fuera). `groups`: [(título, [(href, texto, activo)])]."""
+    menus = ""
+    cur = " aria-current='true'"  # fuera del f-string: 3.11 no admite comillas ni \ dentro de {…}
+    for title, items in groups:
+        current = next((t for _, t, on in items if on), items[0][1])
+        links = "".join(f"<a href='{e(h)}'{cur if on else ''}>{e(t)}</a>" for h, t, on in items)
+        menus += (f"<details class='dd'><summary><span class='lbl'>{e(title)}</span>"
+                  f"<span class='val'>{e(current)}</span></summary>"
+                  f"<div class='menu' role='group' aria-label='{e(title)}'>{links}</div></details>")
+    return f"<nav class='filterbar n{len(groups)}' aria-label='Filtros'>{menus}</nav>"
 
 
 def _label_href(account: str, label: str, period: str) -> str:
@@ -694,10 +696,11 @@ def make_handler(app: App):
                     else "<span class='mode sim' title='Roost no cambia nada en Gmail'>Modo simulación</span>")
             body = (f"<div class='title'><h1>Estadísticas</h1>{mode}</div><div class='filters'><div class='pills'>{pills}</div>"
                     f"<div class='pills'>{accp}</div><div class='pills'>{orderp}</div></div>"
-                    + filter_bar("/", {}, [
-                        ("period", "Periodo", stats.PERIODS, period),
-                        ("account", "Cuenta", [("", "Todas")] + [(a, a) for a in accounts], account),
-                        ("orden", "Orden", ORDERS, order)])
+                    + filter_bar([
+                        ("Periodo", [(link(period=k), n, k == period) for k, n in stats.PERIODS]),
+                        ("Cuenta", [(link(account=""), "Todas", not account)]
+                         + [(link(account=a), a, a == account) for a in accounts]),
+                        ("Orden", [(link(orden=k), n, k == order) for k, n in ORDERS])])
                     + f"{retry}{fetched}<div class='tiles'>{tiles}</div>"
                     f"<div class='grid'>{''.join(blocks) or '<p>No hay cuentas configuradas.</p>'}</div>"
                     f"{roost_card}")
@@ -858,9 +861,10 @@ def make_handler(app: App):
                                  for m in msgs]}
             return (f"<h1>{e(label)}</h1><div class='filters'><div class='pills'>{pills}</div>"
                     f"<div class='pills'>{orderp}</div></div>"
-                    + filter_bar("/label", {"account": acc.id, "label": label}, [
-                        ("period", "Periodo", stats.PERIODS, period), ("orden", "Orden", MAIL_ORDERS, order)])
-                    + f"<p class='note'>{e(acc.id)} ·{e(dict(stats.PERIODS)[period])} · "
+                    + filter_bar([
+                        ("Periodo", [(lhref(period=k), n, k == period) for k, n in stats.PERIODS]),
+                        ("Orden", [(lhref(orden=k), n, k == order) for k, n in MAIL_ORDERS])])
+                    + f"<p class='note'>{e(acc.id)} · {e(dict(stats.PERIODS)[period])} · "
                     f"mostrando {len(msgs)} de {total} (leído ahora de Gmail, no se guarda)</p>"
                     + (self.review_list(msgs, choices, review_card) if review else
                        f"<div class='card'>{bulk}<div class='scroll'><table class='stack subjects'><tr>{head_pick}<th>Fecha</th>"

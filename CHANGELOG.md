@@ -10,7 +10,8 @@ Formato basado en [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/). V
 
 ### Cambiado
 - *Estadísticas* ordena por «Carpetas» por defecto.
-- En el móvil, los filtros (periodo, cuenta y orden) son desplegables en una sola fila en vez de tres filas de botones.
+- En el móvil, los filtros (periodo, cuenta y orden) son desplegables en una sola fila en vez de tres filas de botones. Son menús propios de cristal, no el selector del sistema, y funcionan sin JavaScript.
+- Colores de énfasis del logo (azul marino `#101D37` y blanco) en lugar del degradado azul y morado: lo elegido va en blanco con texto marino y las acciones en marino con borde blanco.
 
 ### Corregido
 - CI en rojo desde «Estadísticas por carpetas…»: un f-string usaba sus mismas comillas dentro de `{…}`, algo que Python 3.11 (el mínimo de Roost) no admite. En 3.12 o posterior funcionaba.

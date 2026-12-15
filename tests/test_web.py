@@ -689,7 +689,7 @@ def test_pages_are_well_formed_and_mark_current_section(env, toml):
         _, body = c.view(path)
         _balanced(body)
         assert f"<a href='{current}' aria-current=page>" in body
-        assert body.count("aria-current") == 1
+        assert body.count("aria-current=page") == 1  # los menús de filtros marcan su opción con aria-current='true'
 
 
 def test_rules_page_shows_source_badges_and_escapes(env):
@@ -941,13 +941,17 @@ def test_text_contrast_wcag_aa_on_lightest_glass():
     css, v = _css_vars()
     rgb = lambda h: tuple(int(h[i:i + 2], 16) for i in (1, 3, 5))  # noqa: E731
     over = lambda top, a, base: tuple(b + a * (t - b) for t, b in zip(top, base))  # noqa: E731
-    assert "rgba(37,99,235,.38)" in css and "--glass:rgba(22,29,46,.55)" in css  # lo que se supone abajo
-    glass = over((22, 29, 46), 0.55, over((37, 99, 235), 0.38, rgb(v["bg"])))
+    # La luz de fondo más clara (azul del logo aclarado, .42) bajo el cristal: lo que se supone abajo.
+    assert "rgba(70,105,170,.42)" in css and "--glass:rgba(22,29,46,.55)" in css
+    glass = over((22, 29, 46), 0.55, over((70, 105, 170), 0.42, rgb(v["bg"])))
     lightest = over((255, 255, 255), 0.11, glass)
     for name in ("txt", "mut", "dim", "acc", "ok", "warn", "err"):
         assert _contrast(rgb(v[name]), lightest) >= 4.5, name
     for name in ("acc-a", "acc-b"):  # con el brillo del botón (0,14) donde va el texto
         assert _contrast((255, 255, 255), over((255, 255, 255), 0.14, rgb(v[name]))) >= 4.5, name
+    # Lo elegido va en blanco con texto marino del logo (pestaña activa, filtro, opción del menú).
+    assert v["logo"] == "#101D37" and "color:var(--logo);background:linear-gradient(180deg,#fff,#E3E9F4)" in css
+    assert _contrast(rgb(v["logo"]), rgb("#E3E9F4")) >= 4.5
 
 
 def test_reduced_transparency_and_motion():
@@ -1271,21 +1275,25 @@ def test_move_rule_applied_to_past_emails(casa):
 
 # ---------- Filtros en una línea (móvil) y orden de las cuentas ----------
 
-def test_filter_bar_one_row_of_selects(env):
+def test_filter_bar_one_row_of_glass_menus(env):
+    """En el móvil, los filtros son menús propios (<details> con enlaces), no el selector del sistema."""
     c, *_ = env
     c.login()
-    _, body = c.view("/?period=7d&orden=carpetas")
-    bar = body.split("<form class='filterbar n3' method='get' action='/'>")[1].split("</form>")[0]
-    assert "<select name='period' aria-label='Periodo'>" in bar and "<option value='7d' selected>7 días</option>" in bar
-    assert "<option value='' selected>Todas</option>" in bar and "<option value='uno'>uno</option>" in bar
-    assert "<option value='carpetas' selected>Carpetas</option>" in bar
-    assert "<noscript><button>Aplicar</button></noscript>" in bar
+    _, body = c.view("/?period=7d&orden=cantidad")
+    bar = body.split("<nav class='filterbar n3' aria-label='Filtros'>")[1].split("</nav>")[0]
+    assert "<select" not in bar and bar.count("<details class='dd'>") == 3
+    assert "<span class='lbl'>Periodo</span><span class='val'>7 días</span></summary>" in bar
+    assert "<span class='lbl'>Cuenta</span><span class='val'>Todas</span>" in bar
+    assert "<a href='/?period=7d&amp;orden=cantidad' aria-current='true'>7 días</a>" in bar
+    assert "<a href='/?period=30d&amp;orden=cantidad'>30 días</a>" in bar
+    assert "<a href='/?period=7d&amp;account=uno&amp;orden=cantidad'>uno</a>" in bar
+    assert "<a href='/?period=7d'>Carpetas</a>" in bar  # el orden por defecto no va en la URL
     _, body = c.view("/label?" + urlencode({"account": "uno", "label": "Compras", "period": "7d", "orden": "asunto"}))
-    bar = body.split("<form class='filterbar n2' method='get' action='/label'>")[1].split("</form>")[0]
-    assert "<input type='hidden' name='account' value='uno'>" in bar and "name='label' value='Compras'" in bar
-    assert "<option value='asunto' selected>Asunto</option>" in bar
+    bar = body.split("<nav class='filterbar n2' aria-label='Filtros'>")[1].split("</nav>")[0]
+    assert "<span class='val'>Asunto</span>" in bar and "account=uno" in bar and "label=Compras" in bar
+    assert "uno · 7 días · mostrando" in body
     _, js = c.req("GET", "/app.js")
-    assert "form.filterbar select" in js and "sel.form.submit()" in js
+    assert "details.dd[open]" in js and "Escape" in js
 
 
 def _account_order_form(c):
