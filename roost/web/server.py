@@ -226,12 +226,14 @@ def filter_bar(groups) -> str:
 
 
 def gmail_link(email: str, msgid: str) -> str:
-    """Enlace para abrir un correo en Gmail: /mail/u/<cuenta>/ elige la cuenta (si hay varias abiertas)
-    y #all/<X-GM-MSGID en hexadecimal> abre ese correo. En el móvil lo abre la app de Gmail si el
-    sistema le deja abrir los enlaces de mail.google.com; si no, el navegador. '' si falta el id."""
+    """Enlace para abrir un correo en Gmail: ?authuser=<cuenta> elige la cuenta y #all/<X-GM-MSGID en
+    hexadecimal> abre ese correo. No se usa /mail/u/<cuenta>/: si esa cuenta no tiene la sesión
+    abierta en el navegador, Gmail da «Temporary Error (404)» en vez de pedir entrar; con authuser
+    enseña el selector de cuentas. En el móvil lo abre la app de Gmail si el sistema le deja abrir
+    los enlaces de mail.google.com; si no, el navegador. '' si falta el id."""
     if not msgid.isdigit():
         return ""
-    return f"https://mail.google.com/mail/u/{quote(email, safe='@')}/#all/{int(msgid):x}"
+    return f"https://mail.google.com/mail/?authuser={quote(email, safe='@')}#all/{int(msgid):x}"
 
 
 def _label_href(account: str, label: str, period: str) -> str:
