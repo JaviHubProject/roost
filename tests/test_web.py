@@ -1381,13 +1381,19 @@ def test_review_cards_and_label_rows_open_in_gmail(env, review):
     c, state, _ = env
     c.login()
     g = state["gmail"]
-    for i, m in enumerate(g.messages.values()):  # en Gmail el X-GM-MSGID es un número (el falso usa «g7»)
+    for i, m in enumerate(g.messages.values()):  # en Gmail los ids son números (el falso usa «g7», «t7»)
         m.msgid = str(1700000000000000000 + i)
+        m.thrid = str(1600000000000000000 + i)
     _, body = c.view("/label?" + urlencode({"account": "uno", "label": "Por revisar", "period": "all"}))
     some = next(m for m in g.messages.values() if "Por revisar" in m.labels)
     href = f"https://mail.google.com/mail/?authuser=uno@example.test#all/{int(some.msgid):x}"
-    assert f"<a class='open-gmail' href='{href}' target='_blank' rel='noopener noreferrer'>Abrir en Gmail" in body
+    mob = f"https://mail.google.com/mail/mu/mp/?authuser=uno@example.test#cv/All%20Mail/{int(some.thrid):x}"
+    assert (f"<a class='open-gmail' href='{href}' data-movil='{mob}' target='_blank' "
+            "rel='noopener noreferrer'>Abrir en Gmail") in body
     _, body = c.view("/label?" + urlencode({"account": "uno", "label": "Compras", "period": "all"}))
     m = next(m for m in g.messages.values() if "Compras" in m.labels)
     assert (f"<a class='open-gmail-link' href='https://mail.google.com/mail/?authuser=uno@example.test#all/{int(m.msgid):x}' "
+            f"data-movil='https://mail.google.com/mail/mu/mp/?authuser=uno@example.test#cv/All%20Mail/{int(m.thrid):x}' "
             "target='_blank' rel='noopener noreferrer' title='Abrir en Gmail'>") in body
+    _, js = c.req("GET", "/app.js")
+    assert "a[data-movil]" in js and "a.href = a.dataset.movil" in js
