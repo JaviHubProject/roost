@@ -544,3 +544,55 @@ def test_web_opener_uses_short_imap_timeout(tmp_path):
 
     g = WebApp(lambda: None).opener_factory(V())(Account("uno", "u@x.test"))
     assert g.timeout == live.IMAP_TIMEOUT < live.DEADLINE_SECONDS
+
+
+# ----- diseño -----
+
+def _balanced(body):
+    """Comprueba que las etiquetas HTML abren y cierran en orden."""
+    from html.parser import HTMLParser
+    void = {"meta", "link", "img", "input", "br", "hr", "path", "rect"}
+
+    class P(HTMLParser):
+        stack = []
+
+        def handle_starttag(self, tag, attrs):
+            if tag not in void:
+                self.stack.append(tag)
+
+        def handle_endtag(self, tag):
+            if tag in void:
+                return
+            assert self.stack and self.stack[-1] == tag, (tag, self.stack[-5:])
+            self.stack.pop()
+
+    p = P()
+    p.feed(body)
+    assert p.stack == []
+
+
+def test_pages_are_well_formed_and_mark_current_section(env, toml):
+    c, *_ = env
+    _, body = c.req("GET", "/login")
+    _balanced(body)
+    c.login()
+    for path, current in (("/?period=7d", "/"), ("/rules", "/rules"), ("/accounts", "/accounts"),
+                          ("/label?" + urlencode({"account": "uno", "label": "Compras"}), "/")):
+        _, body = c.req("GET", path)
+        _balanced(body)
+        assert f"<a href='{current}' aria-current=page>" in body
+        assert body.count("aria-current") == 1
+
+
+def test_rules_page_shows_source_badges_and_escapes(env):
+    c, state, _ = env
+    s = state["app"].load_settings()
+    s.rules_dir.mkdir(parents=True, exist_ok=True)
+    (s.rules_dir / "uno.toml").write_text('[[rule]]\nmatch = "domain"\nvalue = "x.test"\nlabel = "<b>Compras</b>"\n')
+    (s.rules_dir / "uno.learned.toml").write_text('[[rule]]\nmatch = "address"\nvalue = "a@y.test"\nlabel = "Viajes"\n')
+    c.login()
+    _, body = c.req("GET", "/rules")
+    _balanced(body)
+    assert "<span class='badge manual'>manual</span>" in body and "<span class='badge learned'>aprendida</span>" in body
+    assert "manuales: 1 · aprendidas: 1" in body
+    assert "&lt;b&gt;Compras&lt;/b&gt;" in body and "<b>Compras</b>" not in body

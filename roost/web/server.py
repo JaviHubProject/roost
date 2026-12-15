@@ -29,6 +29,7 @@ log = logging.getLogger("roost.web")
 COOKIE = "roost_session"
 MAX_SUBJECTS = 100
 MAX_BODY = 4096
+SOURCES = {"manual": "manual", "learned": "aprendida"}
 
 SECURITY_HEADERS = {
     "Content-Security-Policy": "default-src 'none'; style-src 'self'; img-src 'self'; manifest-src 'self'; "
@@ -89,25 +90,31 @@ LOADER = (
     "<p>Consultando Gmail<span class='dots'><i>.</i><i>.</i><i>.</i></span></p></div>")
 
 
-def page_open(title: str, csrf: str | None = None) -> str:
-    """Todo lo que va antes del contenido: cabecera HTML y barra de navegación."""
+NAV = (("/", "Estadísticas"), ("/rules", "Reglas"), ("/accounts", "Cuentas"))
+
+
+def page_open(title: str, csrf: str | None = None, active: str = "") -> str:
+    """Todo lo que va antes del contenido: cabecera HTML y barra de navegación.
+    `active`: ruta de la sección actual, que se resalta en la barra."""
     nav = ""
     if csrf:
-        nav = (f"<nav><a href='/'>Estadísticas</a><a href='/rules'>Reglas</a><a href='/accounts'>Cuentas</a>"
+        links = "".join(f"<a href='{href}'{' aria-current=page' if href == active else ''}>{text}</a>"
+                        for href, text in NAV)
+        nav = (f"<nav>{links}"
                f"<form method='post' action='/logout'><input type='hidden' name='csrf' value='{e(csrf)}'>"
                f"<button>Salir</button></form></nav>")
     return (f"<!DOCTYPE html><html lang='es'><head><meta charset='utf-8'>"
             f"<meta name='viewport' content='width=device-width,initial-scale=1'>"
             f"<title>{e(title)} · Roost</title><link rel='stylesheet' href='/style.css'>{HEAD_ICONS}</head>"
-            f"<body><div class='wrap'><header><img class='logo' src='/logo.png' alt='' width='32' height='32'>"
-            f"<b>Roost</b>{nav}</header>")
+            f"<body><div class='wrap'><header><a class='brand' href='/'>"
+            f"<img class='logo' src='/logo.png' alt='' width='34' height='34'><b>Roost</b></a>{nav}</header>")
 
 
 PAGE_CLOSE = "</div></body></html>"
 
 
-def page(title: str, body: str, csrf: str | None = None) -> str:
-    return f"{page_open(title, csrf)}{body}{PAGE_CLOSE}"
+def page(title: str, body: str, csrf: str | None = None, active: str = "") -> str:
+    return f"{page_open(title, csrf, active)}{body}{PAGE_CLOSE}"
 
 
 def retry_box(text: str, href: str, hint: str = "") -> str:
@@ -151,7 +158,7 @@ def make_handler(app: App):
             if self.command != "HEAD":
                 self.wfile.write(data)
 
-        def stream(self, title: str, csrf: str, render):
+        def stream(self, title: str, csrf: str, render, active: str = "/"):
             """Página que espera a Gmail: envía ya la cabecera y la animación de carga, y el
             contenido cuando `render()` termina. Sin JavaScript (la CSP no lo permite): la
             animación se oculta con CSS en cuanto llega el contenido detrás de ella.
@@ -166,7 +173,7 @@ def make_handler(app: App):
             if self.command == "HEAD":
                 return
             try:
-                self.wfile.write((page_open(title, csrf) + LOADER).encode())
+                self.wfile.write((page_open(title, csrf, active) + LOADER).encode())
                 self.wfile.flush()
                 try:
                     body = render()
@@ -316,7 +323,8 @@ def make_handler(app: App):
                 return page("Configurar", "<div class='card'><p>El panel no tiene contraseña. "
                             "Ejecuta <code>roost panel-password</code> en el servidor.</p></div>")
             err = f"<p class='error'>{e(error)}</p>" if error else ""
-            return page("Entrar", f"<div class='card login'><h1>Entrar</h1>{err}"
+            return page("Entrar", "<div class='card login'><img class='big-logo' src='/icon-192.png' alt=''>"
+                        f"<h1>Entrar</h1><p class='note'>Panel de tu clasificador de correo</p>{err}"
                         "<form method='post' action='/login'>"
                         "<input type='password' name='password' autocomplete='current-password' autofocus required>"
                         "<button>Entrar</button></form></div>")
@@ -343,14 +351,14 @@ def make_handler(app: App):
             def when(dt):
                 return dt.astimezone(s.tz).strftime("%d/%m/%Y %H:%M:%S")
 
-            pills = "".join(f"<a class='{'on' if k == period else ''}' href='{e(link(period=k))}'>{e(n)}</a>"
+            pills = "<span class='lbl'>Periodo</span>" + "".join(f"<a class='{'on' if k == period else ''}' href='{e(link(period=k))}'>{e(n)}</a>"
                             for k, n in stats.PERIODS)
-            accp = f"<a class='{'' if account else 'on'}' href='{e(link(account=''))}'>Todas</a>" + "".join(
+            accp = f"<span class='lbl'>Cuenta</span><a class='{'' if account else 'on'}' href='{e(link(account=''))}'>Todas</a>" + "".join(
                 f"<a class='{'on' if a == account else ''}' href='{e(link(account=a))}'>{e(a)}</a>"
                 for a in accounts)
             ok = [c for c in counts if c.total is not None and not c.error]
             total = sum(c.total for c in ok) if ok else "—"
-            tiles = f"<div class='tile'><span>Total</span><b>{total}</b></div>" + "".join(
+            tiles = f"<div class='tile total'><span>Total con etiqueta</span><b>{total}</b></div>" + "".join(
                 f"<div class='tile'><span>{e(c.account)}</span><b>{'—' if c.total is None else c.total}</b></div>"
                 for c in counts)
             fetched = (f"<p class='note'>Leído de Gmail el {e(when(min(c.fetched_at for c in counts)))} "
@@ -392,7 +400,7 @@ def make_handler(app: App):
                 note = (f"<p class='note'>{d['simulated']} de estos correos se clasificaron en modo "
                         f"simulación y no tienen la etiqueta en Gmail.</p>")
             roost_card = (
-                f"<div class='card'><h2>Clasificados por Roost <small>{d['total']}</small></h2>"
+                f"<div class='card'><h2>Clasificados por Roost <span class='count'>{d['total']}</span></h2>"
                 "<p class='note'>Solo los correos que Roost ha etiquetado (o etiquetaría, en simulación); "
                 "los que ya tenían etiqueta tuya no cuentan aquí.</p>" + note
                 + (f"<div class='scroll'><table><tr><th>Cuenta</th><th>Etiqueta</th><th>Correos</th></tr>"
@@ -400,7 +408,8 @@ def make_handler(app: App):
                    f"<div class='scroll'><table><tr><th>Periodo</th>" + "".join(f"<th>{e(a)}</th>" for a in cols)
                    + f"<th>Total</th></tr>{series}</table></div>" if d["total"] else "<p>Sin datos en este periodo.</p>")
                 + "</div>")
-            body = (f"<h1>Estadísticas</h1><div class='pills'>{pills}</div><div class='pills'>{accp}</div>"
+            body = (f"<h1>Estadísticas</h1><div class='filters'><div class='pills'>{pills}</div>"
+                    f"<div class='pills'>{accp}</div></div>"
                     f"{retry}{fetched}<div class='tiles'>{tiles}</div>"
                     f"<div class='grid'>{''.join(blocks) or '<p>No hay cuentas configuradas.</p>'}</div>"
                     f"{roost_card}")
@@ -416,7 +425,7 @@ def make_handler(app: App):
                 acc = s.account(account)
                 validate_label(label)
             except Exception:
-                return self.send(200, page("Error", back + "<p>Cuenta o etiqueta no válidas.</p>", csrf))
+                return self.send(200, page("Error", back + "<p>Cuenta o etiqueta no válidas.</p>", csrf, "/"))
             self.stream(label, csrf, lambda: back + self.subjects(s, vault, acc, label, period))
 
         def subjects(self, s: Settings, vault, acc: Account, label: str, period: str) -> str:
@@ -446,28 +455,31 @@ def make_handler(app: App):
                 msgs = [m for m in msgs if to_utc_iso(m.date) >= cutoff]
             msgs.sort(key=lambda m: int(m.uid), reverse=True)
             rows = "".join(
-                f"<tr><td>{e(_fmt(m.date, s))}</td><td>{e(m.sender_display)}</td>"
+                f"<tr><td class='date'>{e(_fmt(m.date, s))}</td><td class='from'>{e(m.sender_display)}</td>"
                 f"<td class='subject'>{e(m.subject or '(sin asunto)')}</td></tr>" for m in msgs)
             return (f"<h1>{e(label)}</h1><p class='note'>{e(acc.id)} · {e(dict(stats.PERIODS)[period])} · "
                     f"mostrando {len(msgs)} de {total} (leído ahora de Gmail, no se guarda)</p>"
-                    f"<div class='card'><div class='scroll'><table><tr><th>Fecha</th><th>Remitente</th>"
+                    f"<div class='card'><div class='scroll'><table class='stack subjects'><tr><th>Fecha</th><th>Remitente</th>"
                     f"<th>Asunto</th></tr>{rows}</table></div></div>")
 
         def rules_page(self, s: Settings, csrf):
             parts = ["<h1>Reglas</h1><p class='note'>Solo lectura. Se editan en config/rules/ "
-                     "y con <code>roost learn --apply</code>.</p>"]
+                     "y con <code>roost learn --apply</code>. Las manuales mandan sobre las aprendidas.</p>"]
             for a in s.accounts:
                 try:
                     rules = load_rules(s, a.id)
                 except Exception as ex:
                     parts.append(f"<div class='card'><h2>{e(a.id)}</h2><p class='error'>{e(str(ex))}</p></div>")
                     continue
-                rows = "".join(f"<tr><td>{e(r.source)}</td><td>{e(r.kind)}</td><td>{e(r.value)}</td>"
-                               f"<td>{e(r.label)}</td></tr>" for r in rules)
-                parts.append(f"<div class='card'><h2>{e(a.id)} <small>{len(rules)}</small></h2>"
-                             f"<div class='scroll'><table><tr><th>Origen</th><th>Tipo</th><th>Valor</th>"
-                             f"<th>Etiqueta</th></tr>{rows}</table></div></div>")
-            return page("Reglas", "".join(parts), csrf)
+                manual = sum(r.source == "manual" for r in rules)
+                rows = "".join(f"<tr><td><span class='badge {e(r.source)}'>{e(SOURCES.get(r.source, r.source))}</span></td>"
+                               f"<td>{e(r.kind)}</td><td class='value'><code class='value'>{e(r.value)}</code></td>"
+                               f"<td class='label'><span class='chip'>{e(r.label)}</span></td></tr>" for r in rules)
+                table = (f"<div class='scroll'><table class='stack rules'><tr><th>Origen</th><th>Tipo</th><th>Valor</th>"
+                         f"<th>Etiqueta</th></tr>{rows}</table></div>" if rules else "<p class='note'>Sin reglas.</p>")
+                parts.append(f"<div class='card'><h2>{e(a.id)} <span class='count'>{len(rules)}</span>"
+                             f"<small>manuales: {manual} · aprendidas: {len(rules) - manual}</small></h2>{table}</div>")
+            return page("Reglas", "".join(parts), csrf, active="/rules")
 
         def accounts_page(self, s: Settings, vault, csrf, msg="", err="", where=None):
             """`where`: formulario que se envió ("add" o "password"); su mensaje va debajo de él."""
@@ -521,7 +533,7 @@ def make_handler(app: App):
                 f"<div class='grid two'>{add}{change}</div>"
                 "<p class='note'>Las cuentas nuevas empiezan sin reglas: aprende las suyas con "
                 "<code>roost learn --apply</code> antes de usar el modo <code>apply</code>.</p>")
-            return page("Cuentas", body, csrf)
+            return page("Cuentas", body, csrf, active="/accounts")
 
     return Handler
 
