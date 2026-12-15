@@ -642,13 +642,12 @@ def make_handler(app: App):
                 f"<a class='{'on' if k == order else ''}' href='{e(link(orden=k))}'>{e(n)}</a>" for k, n in ORDERS)
             ok = [c for c in counts if c.total is not None and not c.error]
             total = sum(c.total for c in ok) if ok else "—"
-            tiles = f"<div class='tile total'><span>Total con etiqueta</span><b>{total}</b></div>" + "".join(
+            tiles = f"<div class='tile total' title='Cada correo cuenta una vez aunque tenga varias etiquetas'><span>Total con etiqueta</span><b>{total}</b></div>" + "".join(
                 f"<a class='tile' href='{e(link(account=c.account))}' title='Ver solo {e(c.account)}'>"
                 f"<span>{e(c.account)}</span><b>{'—' if c.total is None else c.total}</b></a>"
                 for c in counts)
-            fetched = (f"<p class='note'>Leído de Gmail el {e(when(min(c.fetched_at for c in counts)))} "
-                       f"({e(s.timezone)}). Se guarda en caché {live.CACHE_SECONDS // 60} minutos. "
-                       f"El total cuenta cada correo una vez aunque tenga varias etiquetas.</p>") if counts else ""
+            fetched = (f"<p class='note fetched'>Leído de Gmail el {e(when(min(c.fetched_at for c in counts)))} "
+                       f"({e(s.timezone)}).<br>Se guarda en caché {live.CACHE_SECONDS // 60} minutos.</p>") if counts else ""
             slow = [c.account for c in counts if c.timed_out]
             failed = [c.account for c in counts if c.error and not c.timed_out]
             retry = ""

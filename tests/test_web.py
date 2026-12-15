@@ -374,7 +374,7 @@ def test_stats_live_from_gmail(env):
     c.login()
     r, body = c.view("/?period=30d&orden=cantidad")
     assert r.status == 200
-    assert "Leído de Gmail el" in body and "caché 5 minutos" in body
+    assert "<p class='note fetched'>Leído de Gmail el" in body and ").<br>Se guarda en caché 5 minutos.</p>" in body
     assert "<a href='/label?account=uno&amp;label=Compras&amp;period=30d'>Compras</a></td><td class='num'>1</td>" in body
     assert "Clasificados por Roost" in body
 

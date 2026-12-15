@@ -431,3 +431,4 @@ h2::before{background:linear-gradient(180deg,#fff,var(--acc))}
 @media(prefers-reduced-motion:reduce){.dd .menu{animation:none}}
 @media(prefers-reduced-transparency:reduce){.dd .menu{background:var(--card2);-webkit-backdrop-filter:none;backdrop-filter:none}
   .dd .val{background:var(--card);-webkit-backdrop-filter:none;backdrop-filter:none}}
+p.note.fetched{text-align:center;margin-left:auto;margin-right:auto}

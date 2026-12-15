@@ -9,6 +9,7 @@ Formato basado en [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/). V
 - *Estadísticas*: orden «Más reciente», con la etiqueta que recibió el último correo arriba y la fecha de ese correo al lado.
 
 ### Cambiado
+- *Estadísticas*: el aviso «Leído de Gmail…» va centrado y en dos líneas. Lo de que cada correo cuenta una vez pasa a la ayuda de «Total con etiqueta».
 - *Estadísticas* ordena por «Carpetas» por defecto.
 - En el móvil, los filtros (periodo, cuenta y orden) son desplegables en una sola fila en vez de tres filas de botones. Son menús propios de cristal, no el selector del sistema, y funcionan sin JavaScript.
 - Colores de énfasis del logo (azul marino `#101D37` y blanco) en lugar del degradado azul y morado: lo elegido va en blanco con texto marino y las acciones en marino con borde blanco.
