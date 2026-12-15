@@ -78,3 +78,6 @@ code{background:#1d212b;padding:1px 5px;border-radius:4px}
 @keyframes flap{from{transform:rotate(0)}to{transform:rotate(-14deg)}}
 @keyframes dot{0%,100%{opacity:.2}50%{opacity:1}}
 @media(prefers-reduced-motion:reduce){.loader,.roost-anim *,.dots i{animation:none!important}}
+.retry .error{margin-top:0}
+a.button{display:inline-block;background:var(--acc);color:#fff;border-radius:8px;padding:8px 16px;text-decoration:none;font-weight:600}
+a.button:hover{filter:brightness(1.1)}

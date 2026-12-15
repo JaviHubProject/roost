@@ -9,6 +9,7 @@ from __future__ import annotations
 import html
 import json
 import logging
+from concurrent.futures import wait
 from datetime import datetime, timezone
 from http import cookies
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -109,10 +110,18 @@ def page(title: str, body: str, csrf: str | None = None) -> str:
     return f"{page_open(title, csrf)}{body}{PAGE_CLOSE}"
 
 
+def retry_box(text: str, href: str, hint: str = "") -> str:
+    """Aviso de que Gmail no ha respondido, con botón para volver a cargar la página."""
+    hint = f"<p class='note'>{e(hint)}</p>" if hint else ""
+    return (f"<div class='card retry'><p class='error'>{e(text)}</p>{hint}"
+            f"<a class='button' href='{e(href)}'>Reintentar</a></div>")
+
+
 class App:
     def __init__(self, settings_loader, opener_factory=None):
         self.load_settings = settings_loader
-        self.opener_factory = opener_factory or default_opener
+        self.opener_factory = opener_factory or (lambda vault: default_opener(vault, timeout=live.IMAP_TIMEOUT))
+        self.deadline = live.DEADLINE_SECONDS  # lo más que una página espera a Gmail
         self.throttle = Throttle()
         self.live = live.LiveStats()
 
@@ -319,7 +328,8 @@ def make_handler(app: App):
             account = q.get("account", [""])[0]
             account = account if account in accounts else ""
             shown = [a for a in s.accounts if not account or a.id == account]
-            counts = app.live.get(shown, period, stats.period_start(period, s.tz), app.opener_factory(vault))
+            counts = app.live.get(shown, period, stats.period_start(period, s.tz), app.opener_factory(vault),
+                                  deadline=app.deadline)
             db = dbm.connect(s.db_path)
             try:
                 d = stats.query(db, period, s.tz, account)
@@ -346,6 +356,14 @@ def make_handler(app: App):
             fetched = (f"<p class='note'>Leído de Gmail el {e(when(min(c.fetched_at for c in counts)))} "
                        f"({e(s.timezone)}). Se guarda en caché {live.CACHE_SECONDS // 60} minutos. "
                        f"El total cuenta cada correo una vez aunque tenga varias etiquetas.</p>") if counts else ""
+            slow = [c.account for c in counts if c.timed_out]
+            failed = [c.account for c in counts if c.error and not c.timed_out]
+            retry = ""
+            if slow or failed:
+                why = (f"Gmail no ha respondido a tiempo ({', '.join(slow)})." if slow else "")
+                why += (" " if why else "") + (f"No se pudo leer de Gmail ({', '.join(failed)})." if failed else "")
+                retry = retry_box(why, link(), "La consulta sigue en segundo plano: si termina, al reintentar "
+                                  "verás los datos al momento." if slow else "")
             blocks = []
             for c in counts:
                 head = f"<h2>{e(c.account)} <small>leído {e(when(c.fetched_at))}</small></h2>"
@@ -383,7 +401,7 @@ def make_handler(app: App):
                    + f"<th>Total</th></tr>{series}</table></div>" if d["total"] else "<p>Sin datos en este periodo.</p>")
                 + "</div>")
             body = (f"<h1>Estadísticas</h1><div class='pills'>{pills}</div><div class='pills'>{accp}</div>"
-                    f"{fetched}<div class='tiles'>{tiles}</div>"
+                    f"{retry}{fetched}<div class='tiles'>{tiles}</div>"
                     f"<div class='grid'>{''.join(blocks) or '<p>No hay cuentas configuradas.</p>'}</div>"
                     f"{roost_card}")
             return body
@@ -403,17 +421,26 @@ def make_handler(app: App):
 
         def subjects(self, s: Settings, vault, acc: Account, label: str, period: str) -> str:
             start = stats.period_start(period, s.tz)
-            try:
+            here = "/label?" + urlencode({"account": acc.id, "label": label, "period": period})
+
+            def read():
                 with app.opener_factory(vault)(acc) as g:
                     if not g.select(label, readonly=True):
                         raise RuntimeError("esa etiqueta no existe en Gmail")
                     crit = ["SINCE", start.strftime("%d-%b-%Y")] if start else ["ALL"]
                     uids = g.search(*crit)
-                    total = len(uids)
-                    msgs = g.fetch(uids[-MAX_SUBJECTS:], with_subject=True)
+                    return len(uids), g.fetch(uids[-MAX_SUBJECTS:], with_subject=True)
+
+            fut = live.in_background(read)
+            wait([fut], timeout=app.deadline)
+            if not fut.done():  # sigue en segundo plano hasta el timeout de socket; nadie lo espera
+                log.error("Asuntos de %s/%s: Gmail no respondió en %s s", acc.id, label, app.deadline)
+                return f"<h1>{e(label)}</h1>" + retry_box(live.timeout_error(app.deadline), here)
+            try:
+                total, msgs = fut.result()
             except Exception as ex:
                 log.error("Asuntos de %s/%s: %s", acc.id, label, ex)
-                return f"<h1>{e(label)}</h1><p class='error'>No se pudo leer la etiqueta en Gmail.</p>"
+                return f"<h1>{e(label)}</h1>" + retry_box("No se pudo leer la etiqueta en Gmail.", here)
             if start:
                 cutoff = start.astimezone(timezone.utc).isoformat(timespec="seconds")
                 msgs = [m for m in msgs if to_utc_iso(m.date) >= cutoff]

@@ -10,7 +10,7 @@ from __future__ import annotations
 import logging
 import threading
 import time
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, wait
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 
@@ -19,6 +19,16 @@ from roost.learn import is_learnable_label
 log = logging.getLogger("roost.web")
 
 CACHE_SECONDS = 300
+# Lo más que una página del panel espera a Gmail. Pasado ese tiempo responde con un aviso y
+# un botón "Reintentar"; la consulta sigue en segundo plano (cada operación IMAP tiene además
+# su propio timeout de socket, ver IMAP_TIMEOUT) y, si termina, su resultado queda en caché.
+DEADLINE_SECONDS = 30
+IMAP_TIMEOUT = 20
+
+
+def timeout_error(seconds: float) -> str:
+    return f"Gmail no ha respondido en {seconds:g} segundos."
+
 _clock = time.monotonic  # se sustituye en las pruebas
 
 
@@ -29,6 +39,21 @@ class LiveCounts:
     total: int | None = None  # correos distintos con alguna etiqueta tuya; None si no se pudo contar
     by_label: list[tuple[str, int]] = field(default_factory=list)
     error: str = ""
+    timed_out: bool = False
+
+
+def in_background(fn, *args) -> Future:
+    """Ejecuta `fn` en un hilo demonio: si la página deja de esperar, no bloquea nada."""
+    fut: Future = Future()
+
+    def run():
+        try:
+            fut.set_result(fn(*args))
+        except BaseException as ex:  # noqa: BLE001 - se entrega a quien espera
+            fut.set_exception(ex)
+
+    threading.Thread(target=run, daemon=True).start()
+    return fut
 
 
 def _criteria(period: str, start: datetime | None, raw: str = "") -> tuple[str, ...]:
@@ -61,34 +86,48 @@ class LiveStats:
     def __init__(self, ttl: float = CACHE_SECONDS):
         self.ttl = ttl
         self._cache: dict[tuple[str, str], tuple[float, LiveCounts]] = {}
+        self._inflight: dict[tuple[str, str], Future] = {}
         self._lock = threading.Lock()
 
-    def get(self, accounts, period: str, start: datetime | None, opener) -> list[LiveCounts]:
-        """Un LiveCounts por cuenta, en el mismo orden. Solo consulta Gmail para lo que no está en caché."""
-        found, missing = {}, []
+    def get(self, accounts, period: str, start: datetime | None, opener,
+            deadline: float | None = None) -> list[LiveCounts]:
+        """Un LiveCounts por cuenta, en el mismo orden. Solo consulta Gmail para lo que no está en caché.
+
+        Espera como mucho `deadline` segundos (por defecto DEADLINE_SECONDS): las cuentas que no
+        respondan a tiempo vuelven con `timed_out`. Si ya hay una consulta en curso para la misma
+        cuenta y periodo (un "Reintentar"), se espera a esa en lugar de abrir otra conexión."""
+        deadline = DEADLINE_SECONDS if deadline is None else deadline
+        found, pending = {}, {}
         now = _clock()
         with self._lock:
             for a in accounts:
-                hit = self._cache.get((a.id, period))
+                key = (a.id, period)
+                hit = self._cache.get(key)
                 if hit and now - hit[0] < self.ttl:
                     found[a.id] = hit[1]
+                elif key in self._inflight:
+                    pending[a.id] = self._inflight[key]
                 else:
-                    missing.append(a)
+                    pending[a.id] = self._inflight[key] = in_background(self._work, a, period, start, opener)
 
-        def work(a) -> LiveCounts:
-            try:
-                with opener(a) as g:
-                    total, rows = count_account(g, period, start)
-                return LiveCounts(a.id, datetime.now(timezone.utc), total, rows)
-            except Exception as ex:
-                log.error("Estadísticas de %s: %s", a.id, ex)
-                return LiveCounts(a.id, datetime.now(timezone.utc), error="No se pudo leer de Gmail.")
-
-        if missing:
-            with ThreadPoolExecutor(max_workers=min(4, len(missing))) as pool:
-                for lc in pool.map(work, missing):
-                    found[lc.account] = lc
-                    if not lc.error:  # los fallos no se guardan: se reintenta en la siguiente carga
-                        with self._lock:
-                            self._cache[(lc.account, period)] = (_clock(), lc)
+        if pending:
+            wait(pending.values(), timeout=deadline)
+            for aid, fut in pending.items():
+                found[aid] = (fut.result() if fut.done() else
+                              LiveCounts(aid, datetime.now(timezone.utc), error=timeout_error(deadline), timed_out=True))
         return [found[a.id] for a in accounts]
+
+    def _work(self, a, period: str, start: datetime | None, opener) -> LiveCounts:
+        try:
+            with opener(a) as g:
+                total, rows = count_account(g, period, start)
+            lc = LiveCounts(a.id, datetime.now(timezone.utc), total, rows)
+        except Exception as ex:
+            log.error("Estadísticas de %s: %s", a.id, ex)
+            lc = LiveCounts(a.id, datetime.now(timezone.utc), error="No se pudo leer de Gmail.")
+        # Antes de entregar el resultado: así la siguiente carga ya lo ve en caché (o reintenta).
+        with self._lock:
+            if not lc.error:  # los fallos no se guardan: se reintenta en la siguiente carga
+                self._cache[(a.id, period)] = (_clock(), lc)
+            self._inflight.pop((a.id, period), None)
+        return lc

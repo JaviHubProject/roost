@@ -82,6 +82,7 @@ def env(tmp_path):
         return gmail
 
     app = App(loader, opener_factory=lambda vault: opener)
+    state["app"] = app
     httpd = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(app))
     t = threading.Thread(target=httpd.serve_forever, daemon=True)
     t.start()
@@ -465,3 +466,81 @@ def test_head_on_streamed_page(env):
     c.login()
     r, body = c.req("HEAD", "/")
     assert r.status == 200 and body == ""
+
+
+# ----- tiempo máximo de espera -----
+
+def _wait_until(cond, seconds=3):
+    import time
+    end = time.monotonic() + seconds
+    while not cond() and time.monotonic() < end:
+        time.sleep(0.02)
+    assert cond()
+
+
+def test_stats_timeout_shows_retry_and_keeps_query_running(env):
+    c, state, _ = env
+    c.login()
+    app = state["app"]
+    app.deadline = 0.2
+    state["gate"] = gate = threading.Event()
+    r, body = c.req("GET", "/?period=30d")
+    assert r.status == 200 and body.endswith("</html>")
+    assert "Gmail no ha respondido a tiempo (uno)" in body
+    assert "<a class='button' href='/?period=30d'>Reintentar</a>" in body
+    _, body = c.req("GET", "/?period=30d")  # reintento con la consulta aún en curso: no abre otra
+    assert "Reintentar" in body and state["opens"] == 1
+    gate.set()
+    _wait_until(lambda: not app.live._inflight)
+    _, body = c.req("GET", "/?period=30d")  # terminó en segundo plano: sale de la caché
+    assert state["opens"] == 1 and "Reintentar" not in body and ">Compras</a>" in body
+
+
+def test_label_timeout_shows_retry(env):
+    c, state, _ = env
+    c.login()
+    state["app"].deadline = 0.2
+    state["gate"] = gate = threading.Event()
+    _, body = c.req("GET", "/label?" + urlencode({"account": "uno", "label": "Compras", "period": "7d"}))
+    gate.set()
+    assert "Gmail no ha respondido en 0.2 segundos." in body
+    assert "<a class='button' href='/label?account=uno&amp;label=Compras&amp;period=7d'>Reintentar</a>" in body
+
+
+def test_gmail_error_offers_retry(env):
+    c, state, _ = env
+    c.login()
+    state["fail"] = True
+    _, body = c.req("GET", "/label?" + urlencode({"account": "uno", "label": "Compras"}))
+    assert "No se pudo leer la etiqueta en Gmail." in body and "Reintentar" in body
+    _, body = c.req("GET", "/?period=7d")
+    assert "No se pudo leer de Gmail (uno)." in body and "Reintentar" in body
+
+
+def test_live_stats_deadline():
+    import time
+    from roost.config import Account
+    gate = threading.Event()
+
+    class Slow(FakeGmail):
+        def list_labels(self):
+            gate.wait(5)
+            return super().list_labels()
+
+    ls = live.LiveStats()
+    t = time.monotonic()
+    [lc] = ls.get([Account("uno", "u@x.test")], "all", None, lambda a: Slow([]), deadline=0.1)
+    assert time.monotonic() - t < 1 and lc.timed_out and lc.error and lc.total is None
+    gate.set()
+
+
+def test_web_opener_uses_short_imap_timeout(tmp_path):
+    from roost.config import Account
+    from roost.web.server import App as WebApp
+
+    class V:
+        def app_password(self, _):
+            return "x" * 16
+
+    g = WebApp(lambda: None).opener_factory(V())(Account("uno", "u@x.test"))
+    assert g.timeout == live.IMAP_TIMEOUT < live.DEADLINE_SECONDS

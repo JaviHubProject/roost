@@ -6,6 +6,7 @@ Formato basado en [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/). V
 
 ### Añadido
 - Animación de carga con el logo de Roost (SVG y CSS, sin JavaScript) mientras *Estadísticas* y la lista de asuntos esperan a Gmail. La página envía primero la cabecera y la animación, y el contenido cuando llega.
+- Tiempo máximo de espera en el panel: si Gmail no responde en 30 segundos, la página muestra un aviso con un botón *Reintentar* en vez de quedarse colgada. En *Estadísticas* la consulta sigue en segundo plano y, si termina, el reintento la muestra al momento sin abrir otra conexión. Cada operación IMAP del panel tiene además un timeout de 20 segundos (antes 60).
 
 ### Corregido
 - Alertas: si una cuenta falla (sin contraseña, sin red…), se registra el error y se siguen revisando las demás. Antes se dejaban de revisar las cuentas que iban detrás.

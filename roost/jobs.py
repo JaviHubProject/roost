@@ -26,10 +26,11 @@ log = logging.getLogger("roost")
 Opener = Callable[[Account], GmailImap]
 
 
-def default_opener(vault: Vault) -> Opener:
+def default_opener(vault: Vault, timeout: int = 60) -> Opener:
+    """`timeout`: segundos de espera de cada operación IMAP (conexión, lectura...)."""
     def open_(account: Account) -> GmailImap:
         return GmailImap(account.imap_host, account.imap_port, account.email,
-                         vault.app_password(account.id))
+                         vault.app_password(account.id), timeout=timeout)
     return open_
 
 
