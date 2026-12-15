@@ -70,7 +70,26 @@ HEAD_ICONS = ("<link rel='icon' href='/favicon.ico' sizes='16x16 32x32 48x48'>"
               "<meta name='theme-color' content='#0f1115'>")
 
 
-def page(title: str, body: str, csrf: str | None = None) -> str:
+# Animación de carga: el logo de Roost (nido, pájaro y sobre) en SVG, animado con CSS
+# (style.css). Va en línea porque la CSP no deja que un SVG externo lleve estilos propios.
+LOADER = (
+    "<div class='loader' role='status'>"
+    "<svg class='roost-anim' viewBox='0 0 512 512' width='120' height='120' aria-hidden='true'>"
+    "<g class='bird'>"
+    "<path class='body' d='M398 152L432 162L402 178C398 240 360 285 300 300C240 315 180 305 128 298"
+    "C175 282 215 255 232 215C250 165 285 118 330 116C362 114 388 130 398 152Z'/>"
+    "<g transform='translate(192 192) rotate(33)'><g class='env'>"
+    "<rect x='-80' y='-55' width='160' height='110' rx='10'/>"
+    "<path d='M-80 -55L0 12L80 -55M-80 55L-16 2M80 55L16 2'/></g></g>"
+    "</g>"
+    "<path class='nest' d='M70 255C85 350 165 412 256 412C347 412 427 350 442 255"
+    "C400 312 330 338 256 338C182 338 112 312 70 255Z'/>"
+    "</svg>"
+    "<p>Consultando Gmail<span class='dots'><i>.</i><i>.</i><i>.</i></span></p></div>")
+
+
+def page_open(title: str, csrf: str | None = None) -> str:
+    """Todo lo que va antes del contenido: cabecera HTML y barra de navegación."""
     nav = ""
     if csrf:
         nav = (f"<nav><a href='/'>Estadísticas</a><a href='/rules'>Reglas</a><a href='/accounts'>Cuentas</a>"
@@ -80,7 +99,14 @@ def page(title: str, body: str, csrf: str | None = None) -> str:
             f"<meta name='viewport' content='width=device-width,initial-scale=1'>"
             f"<title>{e(title)} · Roost</title><link rel='stylesheet' href='/style.css'>{HEAD_ICONS}</head>"
             f"<body><div class='wrap'><header><img class='logo' src='/logo.png' alt='' width='32' height='32'>"
-            f"<b>Roost</b>{nav}</header>{body}</div></body></html>")
+            f"<b>Roost</b>{nav}</header>")
+
+
+PAGE_CLOSE = "</div></body></html>"
+
+
+def page(title: str, body: str, csrf: str | None = None) -> str:
+    return f"{page_open(title, csrf)}{body}{PAGE_CLOSE}"
 
 
 class App:
@@ -115,6 +141,32 @@ def make_handler(app: App):
             self.end_headers()
             if self.command != "HEAD":
                 self.wfile.write(data)
+
+        def stream(self, title: str, csrf: str, render):
+            """Página que espera a Gmail: envía ya la cabecera y la animación de carga, y el
+            contenido cuando `render()` termina. Sin JavaScript (la CSP no lo permite): la
+            animación se oculta con CSS en cuanto llega el contenido detrás de ella.
+            Sin Content-Length; HTTP/1.0 cierra la conexión al terminar."""
+            self.send_response(200)
+            for k, v in SECURITY_HEADERS.items():
+                self.send_header(k, v)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Connection", "close")
+            self.end_headers()
+            self.close_connection = True
+            if self.command == "HEAD":
+                return
+            try:
+                self.wfile.write((page_open(title, csrf) + LOADER).encode())
+                self.wfile.flush()
+                try:
+                    body = render()
+                except Exception:
+                    log.exception("Error al preparar %s", urlparse(self.path).path)
+                    body = "<p class='error'>Error inesperado. Revisa los logs.</p>"
+                self.wfile.write(f"<main>{body}</main>{PAGE_CLOSE}".encode())
+            except (BrokenPipeError, ConnectionResetError):
+                pass  # la persona cerró la página antes de que llegaran los datos
 
         def redirect(self, to: str, headers=None):
             self.send(303, "", headers={"Location": to, **(headers or {})})
@@ -166,9 +218,9 @@ def make_handler(app: App):
             q = parse_qs(url.query)
             csrf = sess.csrf(nonce)
             if url.path == "/":
-                return self.send(200, self.stats_page(s, vault, q, csrf))
+                return self.stream("Estadísticas", csrf, lambda: self.stats_page(s, vault, q))
             if url.path == "/label":
-                return self.send(200, self.label_page(s, vault, q, csrf))
+                return self.label_page(s, vault, q, csrf)
             if url.path == "/rules":
                 return self.send(200, self.rules_page(s, csrf))
             if url.path == "/accounts":
@@ -260,7 +312,7 @@ def make_handler(app: App):
                         "<input type='password' name='password' autocomplete='current-password' autofocus required>"
                         "<button>Entrar</button></form></div>")
 
-        def stats_page(self, s: Settings, vault, q, csrf):
+        def stats_page(self, s: Settings, vault, q):
             period = q.get("period", ["30d"])[0]
             period = period if period in stats.PERIOD_KEYS else "30d"
             accounts = [a.id for a in s.accounts]
@@ -334,7 +386,7 @@ def make_handler(app: App):
                     f"{fetched}<div class='tiles'>{tiles}</div>"
                     f"<div class='grid'>{''.join(blocks) or '<p>No hay cuentas configuradas.</p>'}</div>"
                     f"{roost_card}")
-            return page("Estadísticas", body, csrf)
+            return body
 
         def label_page(self, s: Settings, vault, q, csrf):
             account = q.get("account", [""])[0]
@@ -346,7 +398,10 @@ def make_handler(app: App):
                 acc = s.account(account)
                 validate_label(label)
             except Exception:
-                return page("Error", back + "<p>Cuenta o etiqueta no válidas.</p>", csrf)
+                return self.send(200, page("Error", back + "<p>Cuenta o etiqueta no válidas.</p>", csrf))
+            self.stream(label, csrf, lambda: back + self.subjects(s, vault, acc, label, period))
+
+        def subjects(self, s: Settings, vault, acc: Account, label: str, period: str) -> str:
             start = stats.period_start(period, s.tz)
             try:
                 with app.opener_factory(vault)(acc) as g:
@@ -357,9 +412,8 @@ def make_handler(app: App):
                     total = len(uids)
                     msgs = g.fetch(uids[-MAX_SUBJECTS:], with_subject=True)
             except Exception as ex:
-                log.error("Asuntos de %s/%s: %s", account, label, ex)
-                return page(label, back + f"<h1>{e(label)}</h1><p class='error'>No se pudo leer la etiqueta "
-                            f"en Gmail.</p>", csrf)
+                log.error("Asuntos de %s/%s: %s", acc.id, label, ex)
+                return f"<h1>{e(label)}</h1><p class='error'>No se pudo leer la etiqueta en Gmail.</p>"
             if start:
                 cutoff = start.astimezone(timezone.utc).isoformat(timespec="seconds")
                 msgs = [m for m in msgs if to_utc_iso(m.date) >= cutoff]
@@ -367,11 +421,10 @@ def make_handler(app: App):
             rows = "".join(
                 f"<tr><td>{e(_fmt(m.date, s))}</td><td>{e(m.sender_display)}</td>"
                 f"<td class='subject'>{e(m.subject or '(sin asunto)')}</td></tr>" for m in msgs)
-            body = (f"{back}<h1>{e(label)}</h1><p class='note'>{e(acc.id)} · {e(dict(stats.PERIODS)[period])} · "
+            return (f"<h1>{e(label)}</h1><p class='note'>{e(acc.id)} · {e(dict(stats.PERIODS)[period])} · "
                     f"mostrando {len(msgs)} de {total} (leído ahora de Gmail, no se guarda)</p>"
                     f"<div class='card'><div class='scroll'><table><tr><th>Fecha</th><th>Remitente</th>"
                     f"<th>Asunto</th></tr>{rows}</table></div></div>")
-            return page(label, body, csrf)
 
         def rules_page(self, s: Settings, csrf):
             parts = ["<h1>Reglas</h1><p class='note'>Solo lectura. Se editan en config/rules/ "

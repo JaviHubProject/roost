@@ -57,3 +57,24 @@ a.back{display:inline-block;margin-bottom:10px;text-decoration:none}
 code{background:#1d212b;padding:1px 5px;border-radius:4px}
 @media(max-width:720px){.grid.two{grid-template-columns:1fr}}
 @media(max-width:600px){th,td{padding:6px;font-size:.85rem}td.bar{width:25%}}
+/* Animación de carga (ver LOADER en server.py). Se oculta en cuanto llega contenido detrás
+   de ella; aparece con retraso para que no destelle si los datos estaban en caché. */
+.loader{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px;min-height:50vh;color:var(--mut);animation:loader-in .3s .25s both}
+.loader:not(:last-child){display:none}
+.loader p{margin:0;font-size:.95rem}
+.roost-anim{overflow:visible}
+.roost-anim .body{fill:#fff}
+.roost-anim .nest{fill:#fff;transform-box:fill-box;transform-origin:center;animation:nest 1.6s ease-in-out infinite}
+.roost-anim .env rect,.roost-anim .env path{fill:#fff;stroke:var(--bg);stroke-width:10;stroke-linejoin:round;stroke-linecap:round}
+.roost-anim .env path{fill:none}
+.roost-anim .bird{transform-box:view-box;transform-origin:256px 320px;animation:bob 1.6s ease-in-out infinite}
+.roost-anim .env{transform-box:fill-box;transform-origin:90% 90%;animation:flap .8s ease-in-out infinite alternate}
+.dots i{font-style:normal;animation:dot 1.2s infinite}
+.dots i:nth-child(2){animation-delay:.2s}
+.dots i:nth-child(3){animation-delay:.4s}
+@keyframes loader-in{from{opacity:0}to{opacity:1}}
+@keyframes bob{0%,100%{transform:translateY(0)}50%{transform:translateY(-22px) rotate(-2deg)}}
+@keyframes nest{0%,100%{transform:scaleX(1)}50%{transform:scaleX(.96)}}
+@keyframes flap{from{transform:rotate(0)}to{transform:rotate(-14deg)}}
+@keyframes dot{0%,100%{opacity:.2}50%{opacity:1}}
+@media(prefers-reduced-motion:reduce){.loader,.roost-anim *,.dots i{animation:none!important}}

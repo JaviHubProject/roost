@@ -75,6 +75,8 @@ def env(tmp_path):
 
     def opener(acc):
         state["opens"] += 1
+        if state.get("gate"):
+            state["gate"].wait(5)
         if state["fail"]:
             raise OSError("sin red")
         return gmail
@@ -414,3 +416,52 @@ def test_accounts_message_below_its_form(env, toml):
     add, change = body.index("<h2>Añadir cuenta</h2>"), body.index("<h2>Cambiar contraseña de aplicación</h2>")
     assert add < body.index("Cuenta dos añadida") < change
     assert "<span class='badge no'>NO</span>" in body  # "uno" no tiene contraseña en el entorno de prueba
+
+
+# ----- animación de carga -----
+
+def test_loader_sent_before_gmail_answers(env):
+    """La cabecera y la animación salen antes de consultar Gmail; el contenido, después."""
+    import socket
+    c, state, _ = env
+    c.login()
+    gate = threading.Event()
+    state["gate"] = gate
+    s = socket.create_connection(("127.0.0.1", c.port), timeout=10)
+    s.sendall(f"GET /?period=30d HTTP/1.1\r\nHost: x\r\nCookie: {c.cookie}\r\n\r\n".encode())
+    first = b""
+    while b"class='loader'" not in first or b"</svg>" not in first:
+        first += s.recv(65536)
+    assert b"<main>" not in first  # Gmail aún no ha respondido
+    gate.set()
+    rest = first
+    while chunk := s.recv(65536):
+        rest += chunk
+    s.close()
+    body = rest.decode()
+    assert body.index("class='loader'") < body.index("<main>") < body.index("Compras")
+    assert body.endswith("</html>")
+
+
+def test_loader_on_label_page_not_on_others(env):
+    c, *_ = env
+    c.login()
+    _, body = c.req("GET", "/label?" + urlencode({"account": "uno", "label": "Compras"}))
+    assert "class='loader'" in body and "<main>" in body
+    for path in ("/rules", "/accounts"):
+        _, body = c.req("GET", path)
+        assert "class='loader'" not in body
+
+
+def test_loader_hidden_by_css_once_content_arrives():
+    from importlib import resources
+    css = resources.files("roost.web").joinpath("style.css").read_text()
+    assert ".loader:not(:last-child){display:none}" in css
+    assert "prefers-reduced-motion" in css
+
+
+def test_head_on_streamed_page(env):
+    c, *_ = env
+    c.login()
+    r, body = c.req("HEAD", "/")
+    assert r.status == 200 and body == ""
