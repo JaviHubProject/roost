@@ -1164,3 +1164,88 @@ def test_label_list_bad_order_falls_back_to_recent(casa):
     c, *_ = casa
     c.view("/label?" + urlencode({"account": "uno", "label": "Casa/Domótica", "period": "7d", "orden": "<x>"}))
     assert c.last_json["datos"]["orden"] == "recientes"
+
+
+# ---------- Aplicar la regla a los correos anteriores (en segundo plano) ----------
+
+def test_backfill_run_labels_only_that_exact_sender():
+    from roost.backfill import Backfill, run
+    g = FakeGmail([msg(1, "nuevo@tienda.test", labels=("\\Inbox",)),
+                   msg(2, "nuevo@tienda.test", labels=("Por revisar",)),
+                   msg(3, "nuevo@tienda.test", labels=("Compras",)),  # ya la tenía
+                   msg(4, "xnuevo@tienda.test", labels=("Por revisar",)),  # from: lo encuentra, pero no es él
+                   msg(5, "otro@x.test", labels=("Por revisar",))])
+    job = Backfill("uno", "nuevo@tienda.test", "Compras", "Por revisar")
+    run(job, g)
+    assert job.found == job.changed == 2
+    assert g.messages["1"].labels == ["\\Inbox", "Compras"]
+    assert g.messages["2"].labels == ["Compras"]
+    assert g.messages["4"].labels == ["Por revisar"] and g.messages["5"].labels == ["Por revisar"]
+    assert g.readonly is False and g.selected == "ALL"
+
+
+def test_backfill_queue_runs_in_background_and_reports():
+    from roost.backfill import Backfill, BackfillQueue
+    g = FakeGmail([msg(1, "a@x.test", labels=("\\Inbox",))])
+    done = []
+    q = BackfillQueue(on_done=done.append)
+    job = q.add(Backfill("uno", "a@x.test", "Compras"), lambda: g)
+    q.wait(5)
+    assert job.state == "hecho" and job.changed == 1 and done == [job]
+    assert q.jobs() == [job]
+
+    def broken():
+        raise OSError("sin red")
+    bad = q.add(Backfill("uno", "a@x.test", "Compras"), broken)
+    q.wait(5)
+    assert bad.state == "error" and bad.error and q.jobs()[0] is bad
+    with pytest.raises(ValueError):
+        q.add(Backfill("uno", 'a"b@x.test', "Compras"), lambda: g)  # nada raro en la búsqueda de Gmail
+
+
+def _add_past(g):
+    for uid, labels in ((20, ("\\Inbox",)), (21, ("Por revisar",)), (22, ("Facturas",))):
+        g.messages[str(uid)] = msg(uid, "nuevo@tienda.test", labels=labels, date="Mon, 01 Jun 2026 10:00:00 +0000")
+
+
+def test_review_offers_past_switch(review):
+    c, state, g = review
+    _, body = c.view("/label?" + urlencode({"account": "uno", "label": "Por revisar", "period": "7d"}))
+    card = body.split("<article")[1]
+    assert card.index("name='regla'") < card.index("name='pasados'") < card.index("Clasificar</button>")
+
+
+def test_review_rule_applied_to_past_emails_in_background(review):
+    c, state, g = review
+    _add_past(g)
+    r, _ = c.req("POST", "/review", _review_form(c, g, regla="1", pasados="1"))
+    loc = r.getheader("Location")
+    assert "regla=nueva" in loc and "pasados=1" in loc
+    state["app"].backfill.wait(5)
+    assert g.messages["20"].labels == ["\\Inbox", "Compras"]
+    assert g.messages["21"].labels == ["Compras"]  # se le quita «Por revisar»
+    assert g.messages["22"].labels == ["Facturas", "Compras"]  # las demás etiquetas se quedan
+    assert g.messages["8"].labels == ["\\Inbox", "Por revisar"]  # otro remitente: intacto
+    _, body = c.view(loc)
+    assert "Aplicando la regla a los correos anteriores de ese remitente en segundo plano." in body
+    _, body = c.req("GET", "/rules")
+    assert "Reglas aplicadas a correos anteriores" in body and "nuevo@tienda.test" in body
+    assert "<span class='badge yes'>hecho</span>" in body
+
+
+def test_past_switch_needs_create_rule(review):
+    c, state, g = review
+    _add_past(g)
+    r, _ = c.req("POST", "/review", _review_form(c, g, pasados="1"))  # sin «Crear regla»
+    assert "pasados" not in r.getheader("Location")
+    assert state["app"].backfill.jobs() == []
+    assert g.messages["20"].labels == ["\\Inbox"]
+
+
+def test_move_rule_applied_to_past_emails(casa):
+    c, state, g = casa
+    g.messages["30"] = msg(30, "info@robot.test", labels=("Casa/Domótica",), date="Mon, 01 Jun 2026 10:00:00 +0000")
+    r, _ = c.req("POST", "/move", _move_form(c, g, ["5"], regla="1", pasados="1"))
+    assert "pasados=1" in r.getheader("Location")
+    state["app"].backfill.wait(5)
+    assert g.messages["30"].labels == ["Compras"]  # sale de la etiqueta de la que se movía

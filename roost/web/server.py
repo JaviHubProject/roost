@@ -23,6 +23,7 @@ from roost.accounts import AccountError, add_account, normalize_app_password, se
 from roost.classify import validate_label
 from roost.config import Account, ConfigError, Settings, load_rules
 from roost.jobs import default_opener, to_utc_iso
+from roost.backfill import Backfill, BackfillQueue, valid_sender
 from roost.review import MAX_MOVE, ReviewError, add_sender_rule, move, reclassify, target_labels
 from roost.vault import Vault, verify_password
 from roost.web import live, stats
@@ -102,6 +103,12 @@ LOADER = (
 
 NOSCRIPT = ("<noscript><div class='card'><p class='error'>Esta página necesita JavaScript para leer los "
             "datos de Gmail.</p></div></noscript>")
+
+
+# Segundo interruptor de «Crear regla»: solo se ve con ese marcado (CSS) y solo cuenta con él (servidor).
+PAST_SWITCH = ("<label class='switch pasados'><input type='checkbox' name='pasados' value='1'>"
+               "<span class='track' aria-hidden='true'></span>"
+               "<span>Aplicar también a sus correos anteriores (en segundo plano)</span></label>")
 
 
 NAV = (("/", "Estadísticas"), ("/rules", "Reglas"), ("/accounts", "Cuentas"))
@@ -233,6 +240,16 @@ class App:
         self.throttle = Throttle()
         self.live = live.LiveStats()
         self.prefetch = prefetch  # precargar el resto de periodos al abrir Estadísticas
+        # Reglas aplicadas a correos anteriores, en segundo plano; al terminar, las cifras cambian.
+        self.backfill = BackfillQueue(on_done=lambda job: self.live.forget(job.account))
+
+    def queue_backfill(self, vault, acc: Account, senders, label: str, remove: str) -> int:
+        """Encola aplicar la regla `label` a los correos anteriores de cada remitente. Devuelve cuántos."""
+        n = 0
+        for sender in dict.fromkeys(x for x in senders if valid_sender(x)):
+            self.backfill.add(Backfill(acc.id, sender, label, remove), lambda: self.opener_factory(vault)(acc))
+            n += 1
+        return n
 
     def context(self):
         s: Settings = self.load_settings()
@@ -418,6 +435,8 @@ def make_handler(app: App):
                 if f.get("regla") == "1":
                     back["reglas"] = sum(add_sender_rule(s, acc.id, m.sender, label)
                                          for m in {m.sender: m for m in msgs if m.sender}.values())
+                    if f.get("pasados") == "1":
+                        back["pasados"] = app.queue_backfill(vault, acc, (m.sender for m in msgs), label, from_label)
                 app.live.forget(acc.id)
             except ReviewError as ex:
                 back["aviso"] = str(ex)
@@ -444,6 +463,8 @@ def make_handler(app: App):
                 back["hecho"] = label
                 if f.get("regla") == "1":
                     back["regla"] = "nueva" if add_sender_rule(s, acc.id, m.sender, label) else "ya"
+                    if f.get("pasados") == "1":
+                        back["pasados"] = app.queue_backfill(vault, acc, [m.sender], label, s.fallback_label)
                 app.live.forget(acc.id)  # las cifras de esa cuenta han cambiado
             except ReviewError as ex:
                 back["aviso"] = str(ex)
@@ -639,6 +660,11 @@ def make_handler(app: App):
                     text += (f" Reglas nuevas: {rules}; los próximos de esos remitentes irán a «{to}»." if int(rules)
                              else " Esos remitentes ya tenían regla manual; no se ha cambiado.")
                 notice = f"<p class='msg ok' role='status'>{e(text)}</p>"
+            if (past := q.get("pasados", [""])[0]).isdigit() and int(past):
+                who = "ese remitente" if past == "1" else f"esos {past} remitentes"
+                notice += (f"<p class='msg ok' role='status'>Aplicando la regla a los correos anteriores de {e(who)} "
+                           f"en segundo plano. Puedes seguir usando el panel; el avance se ve en "
+                           f"<a href='/rules'>Reglas</a>.</p>")
             if warn := q.get("aviso", [""])[0]:
                 notice += f"<p class='msg error' role='alert'>{e(warn[:300])}</p>"
             self.loading(label, csrf, "/api/asuntos?" + query, before=back + notice)
@@ -713,7 +739,7 @@ def make_handler(app: App):
                         f"{options}</select></span>"
                         f"<label class='switch'><input type='checkbox' name='regla' value='1'>"
                         f"<span class='track' aria-hidden='true'></span><span>Crear regla para este remitente</span></label>"
-                        f"<button class='glass-btn'>Clasificar</button></form></article>")
+                        f"{PAST_SWITCH}<button class='glass-btn'>Clasificar</button></form></article>")
 
             movable = bool(csrf) and not review and bool(msgs)
             pick = (lambda m: f"<td class='pick'><input type='checkbox' name='m' value='{e(m.uid)}:{e(m.msgid)}' "
@@ -736,7 +762,7 @@ def make_handler(app: App):
                         f"aria-label='Etiqueta nueva para los correos marcados'>{opts}</select></span>"
                         f"<label class='switch'><input type='checkbox' name='regla' value='1'>"
                         f"<span class='track' aria-hidden='true'></span><span>Crear regla para esos remitentes</span></label>"
-                        f"<button class='glass-btn'>Cambiar etiqueta</button>"
+                        f"{PAST_SWITCH}<button class='glass-btn'>Cambiar etiqueta</button>"
                         f"<p class='note'>Marca los correos: se les pone la etiqueta elegida y se les quita "
                         f"«{e(label)}».</p></form>")
             pills = "".join(
@@ -775,6 +801,26 @@ def make_handler(app: App):
             if s.security_label:
                 parts.append(f"<p class='note'>Seguridad activada: los correos cuyo asunto hable de un problema de "
                              f"seguridad van a <span class='chip'>{e(s.security_label)}</span> antes que cualquier regla.</p>")
+            if jobs := app.backfill.jobs():
+                badge = {"pendiente": "learned", "en curso": "manual", "hecho": "yes", "error": "no"}
+
+                def result(j):
+                    if j.state == "error":
+                        return f"<span class='error'>{e(j.error)}</span>"
+                    if j.state == "hecho":
+                        return f"{j.changed} correo{'s' if j.changed != 1 else ''}"
+                    return "—"
+
+                rows = "".join(
+                    f"<tr><td class='state'><span class='badge {badge[j.state]}'>{e(j.state)}</span></td>"
+                    f"<td>{e(j.account)}</td><td class='value'><code class='value'>{e(j.sender)}</code></td>"
+                    f"<td class='label'><span class='chip'>{e(j.label)}</span></td><td>{result(j)}</td></tr>"
+                    for j in jobs)
+                parts.append("<div class='card jobs'><h2>Reglas aplicadas a correos anteriores</h2>"
+                             "<p class='note'>En segundo plano, de una en una. Recarga para ver el avance; "
+                             "la lista se pierde al reiniciar el panel.</p>"
+                             f"<div class='scroll'><table class='stack rules'><tr><th>Estado</th><th>Cuenta</th>"
+                             f"<th>Remitente</th><th>Etiqueta</th><th>Correos</th></tr>{rows}</table></div></div>")
             for a in s.accounts:
                 try:
                     rules = load_rules(s, a.id)

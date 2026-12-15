@@ -241,3 +241,13 @@ class GmailImap:
     def remove_label(self, uid: bytes | str, label: str) -> None:
         uid = uid if isinstance(uid, bytes) else uid.encode()
         self._ok(*self.conn.uid("STORE", uid, "-X-GM-LABELS", f"({quote_mailbox(label)})"), "STORE")
+
+    def relabel_many(self, uids: list[bytes], add: str, remove: str = "") -> None:
+        """Pone `add` (y quita `remove`) a muchos correos, de FETCH_BATCH en FETCH_BATCH por orden.
+        La carpeta abierta no debe ser `remove` (Gmail no la quitaría): úsalo desde «Todos»."""
+        self.ensure_label(add)
+        for i in range(0, len(uids), FETCH_BATCH):
+            chunk = b",".join(uids[i:i + FETCH_BATCH])
+            self._ok(*self.conn.uid("STORE", chunk, "+X-GM-LABELS", f"({quote_mailbox(add)})"), "STORE")
+            if remove:
+                self._ok(*self.conn.uid("STORE", chunk, "-X-GM-LABELS", f"({quote_mailbox(remove)})"), "STORE")

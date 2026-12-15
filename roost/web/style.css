@@ -275,6 +275,11 @@ form.review .switch{grid-column:1/-1}
 form.review{display:grid;grid-template-columns:1fr auto;gap:10px;align-items:center;margin:0;padding-top:13px;border-top:1px solid var(--line)}
 form.review .switch{grid-column:1/-1}
 form.review button{min-height:42px;padding:9px 20px}
+/* «Aplicar también a sus correos anteriores»: solo con «Crear regla» marcado */
+.switch:not(:has(input:checked)) + .switch.pasados{display:none}
+.switch.pasados{margin-left:22px}
+form.review .switch.pasados,form.bulk .switch.pasados{grid-column:1/-1}
+.jobs td.state .badge{white-space:nowrap}
 
 /* Estadísticas por carpetas (label_tree en server.py): desplegables <details> como en Gmail */
 .tree,.tree ul{list-style:none;margin:0;padding:0}

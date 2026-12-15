@@ -51,6 +51,11 @@ class FakeGmail:
                 yield m
 
     def search(self, *criteria):
+        if len(criteria) == 2 and criteria[0] == "X-GM-RAW" and criteria[1].startswith('"from:'):
+            # Como Gmail, from: es una búsqueda aproximada: también encuentra direcciones que lo contienen.
+            who = criteria[1][len('"from:'):-1]
+            pool = self.messages.values() if self.selected == "ALL" else self._in_selected()
+            return [m.uid.encode() for m in pool if who in m.sender]
         found = list(self._in_selected())
         if len(criteria) == 2 and criteria[0] == "X-GM-MSGID":
             found = [m for m in found if m.msgid == criteria[1]]
@@ -80,6 +85,13 @@ class FakeGmail:
             return  # Gmail responde OK pero no quita la etiqueta de la carpeta abierta
         self.removed.append((uid, label))
         self.messages[uid].labels.remove(label)
+
+
+    def relabel_many(self, uids, add, remove=""):
+        for u in uids:
+            self.add_label(u, add)
+            if remove and remove in self.messages[u.decode() if isinstance(u, bytes) else u].labels:
+                self.remove_label(u, remove)
 
 
 def msg(uid, sender, labels=("\\Inbox",), thrid=None, date="Mon, 14 Dec 2026 10:00:00 +0000", subject=None):
