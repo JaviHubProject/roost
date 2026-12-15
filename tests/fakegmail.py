@@ -11,6 +11,7 @@ class FakeGmail:
         self.selected = None
         self.readonly = None
         self.stored = []  # (uid, etiqueta)
+        self.removed = []  # (uid, etiqueta)
 
     def __enter__(self):
         return self
@@ -54,7 +55,7 @@ class FakeGmail:
         return [m.uid.encode() for m in self._in_selected()]
 
     def fetch(self, uids, with_subject=False):
-        return [self.messages[u.decode()] for u in uids]
+        return [self.messages[u.decode()] for u in uids if u.decode() in self.messages]
 
     def thread_ids(self, uids):
         return {self.messages[u.decode()].thrid for u in uids} | self.starred_threads
@@ -65,7 +66,14 @@ class FakeGmail:
         self.stored.append((uid, label))
         self.messages[uid].labels.append(label)
 
+    def remove_label(self, uid, label):
+        assert not self.readonly, "no se puede quitar una etiqueta en modo solo lectura"
+        uid = uid.decode() if isinstance(uid, bytes) else uid
+        self.removed.append((uid, label))
+        self.messages[uid].labels.remove(label)
+
 
 def msg(uid, sender, labels=("\\Inbox",), thrid=None, date="Mon, 14 Dec 2026 10:00:00 +0000"):
     return Message(uid=str(uid), msgid=f"g{uid}", thrid=thrid or f"t{uid}", labels=list(labels),
                    sender=sender, sender_display=sender, subject=f"Asunto {uid}", date=date)
+

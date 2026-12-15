@@ -21,6 +21,7 @@ from roost.accounts import AccountError, add_account, normalize_app_password, se
 from roost.classify import validate_label
 from roost.config import Account, ConfigError, Settings, load_rules
 from roost.jobs import default_opener, to_utc_iso
+from roost.review import ReviewError, add_sender_rule, reclassify, target_labels
 from roost.vault import Vault, verify_password
 from roost.web import live, stats
 from roost.web.auth import Sessions, Throttle, ip_allowed
@@ -237,7 +238,7 @@ def make_handler(app: App):
             if url.path == "/label":
                 return self.label_page(s, q, csrf, url.query)
             if url.path == "/api/asuntos":
-                return self.api(lambda: self.subjects_api(s, vault, q))
+                return self.api(lambda: self.subjects_api(s, vault, q, csrf))
             if url.path == "/rules":
                 return self.send(200, self.rules_page(s, csrf))
             if url.path == "/accounts":
@@ -275,7 +276,39 @@ def make_handler(app: App):
                 if not sess.check_csrf(nonce, f.get("csrf")):
                     return self.send(403, "CSRF", "text/plain; charset=utf-8")
                 return self.accounts_post(s, vault, f, sess.csrf(nonce))
+            if path == "/review":
+                if not nonce:
+                    return self.redirect("/login")
+                if not sess.check_csrf(nonce, f.get("csrf")):
+                    return self.send(403, "CSRF", "text/plain; charset=utf-8")
+                return self.review_post(s, vault, f)
             self.send(404, "No encontrado", "text/plain; charset=utf-8")
+
+        def review_post(self, s: Settings, vault, f: dict):
+            """Clasifica a mano un correo de «Por revisar» y vuelve a la lista con el resultado."""
+            period = f.get("period", "30d")
+            period = period if period in stats.PERIOD_KEYS else "30d"
+            label = f.get("label", "")
+            back = {"account": f.get("account", ""), "label": s.fallback_label, "period": period}
+            try:
+                acc = s.account(f.get("account", ""))
+            except Exception:
+                return self.redirect("/")
+            db = dbm.connect(s.db_path)
+            try:
+                m = reclassify(s, acc, app.opener_factory(vault), db, f.get("uid", ""), f.get("msgid", ""), label)
+                back["hecho"] = label
+                if f.get("regla") == "1":
+                    back["regla"] = "nueva" if add_sender_rule(s, acc.id, m.sender, label) else "ya"
+                app.live.forget(acc.id)  # las cifras de esa cuenta han cambiado
+            except ReviewError as ex:
+                back["aviso"] = str(ex)
+            except Exception as ex:
+                log.error("Clasificar a mano en %s: %s", acc.id, ex)
+                back["aviso"] = "No se pudo clasificar en Gmail. Inténtalo de nuevo."
+            finally:
+                db.close()
+            return self.redirect("/label?" + urlencode(back))
 
         def accounts_post(self, s: Settings, vault, f: dict, csrf: str):
             """Alta de cuenta o cambio de contraseña. Exige de nuevo la contraseña del panel."""
@@ -447,16 +480,24 @@ def make_handler(app: App):
             back = "<a class='back' href='/?" + e(urlencode({"period": period})) + "'>← Volver</a>"
             if acc is None:
                 return self.send(200, page("Error", back + "<p>Cuenta o etiqueta no válidas.</p>", csrf, "/"))
-            self.loading(label, csrf, "/api/asuntos?" + query, before=back)
+            notice = ""
+            if done := q.get("hecho", [""])[0]:
+                rule = {"nueva": f" Regla creada: los próximos correos de ese remitente irán a «{done}».",
+                        "ya": " Ya había una regla manual para ese remitente; no se ha cambiado."}.get(q.get("regla", [""])[0], "")
+                notice = f"<p class='msg ok' role='status'>Correo clasificado en «{e(done)}».{e(rule)}</p>"
+            if warn := q.get("aviso", [""])[0]:
+                notice += f"<p class='msg error' role='alert'>{e(warn[:300])}</p>"
+            self.loading(label, csrf, "/api/asuntos?" + query, before=back + notice)
 
-        def subjects_api(self, s: Settings, vault, q):
+        def subjects_api(self, s: Settings, vault, q, csrf: str):
             acc, label, period = self.label_args(s, q)
             if acc is None:
                 return "<p>Cuenta o etiqueta no válidas.</p>", {"error": "Cuenta o etiqueta no válidas."}
-            return self.subjects(s, vault, acc, label, period)
+            return self.subjects(s, vault, acc, label, period, csrf)
 
-        def subjects(self, s: Settings, vault, acc: Account, label: str, period: str) -> str:
+        def subjects(self, s: Settings, vault, acc: Account, label: str, period: str, csrf: str = ""):
             start = stats.period_start(period, s.tz)
+            review = bool(s.fallback_label) and label == s.fallback_label and bool(csrf)
             here = "/label?" + urlencode({"account": acc.id, "label": label, "period": period})
 
             def read():
@@ -465,7 +506,8 @@ def make_handler(app: App):
                         raise RuntimeError("esa etiqueta no existe en Gmail")
                     crit = ["SINCE", start.strftime("%d-%b-%Y")] if start else ["ALL"]
                     uids = g.search(*crit)
-                    return len(uids), g.fetch(uids[-MAX_SUBJECTS:], with_subject=True)
+                    msgs = g.fetch(uids[-MAX_SUBJECTS:], with_subject=True)
+                    return len(uids), msgs, (target_labels(s, g.list_labels()) if review else [])
 
             fut = live.in_background(read)
             wait([fut], timeout=app.deadline)
@@ -474,7 +516,7 @@ def make_handler(app: App):
                 why = live.timeout_error(app.deadline)
                 return f"<h1>{e(label)}</h1>" + retry_box(why, here), {"error": why, "tiempo_agotado": True}
             try:
-                total, msgs = fut.result()
+                total, msgs, choices = fut.result()
             except Exception as ex:
                 log.error("Asuntos de %s/%s: %s", acc.id, label, ex)
                 why = "No se pudo leer la etiqueta en Gmail."
@@ -483,9 +525,23 @@ def make_handler(app: App):
                 cutoff = start.astimezone(timezone.utc).isoformat(timespec="seconds")
                 msgs = [m for m in msgs if to_utc_iso(m.date) >= cutoff]
             msgs.sort(key=lambda m: int(m.uid), reverse=True)
+            options = "<option value='' selected disabled>Elige etiqueta…</option>" + "".join(
+                f"<option value='{e(c)}'>{e(c)}</option>" for c in choices)
+
+            def classify_form(m) -> str:
+                """Formulario de «Por revisar»: elegir la etiqueta de este correo."""
+                if not review:
+                    return ""
+                fields = "".join(f"<input type='hidden' name='{k}' value='{e(v)}'>" for k, v in (
+                    ("csrf", csrf), ("account", acc.id), ("uid", m.uid), ("msgid", m.msgid), ("period", period)))
+                return (f"<td class='review'><form class='review' method='post' action='/review'>{fields}"
+                        f"<select name='label' required aria-label='Etiqueta para este correo'>{options}</select>"
+                        f"<label class='rule'><input type='checkbox' name='regla' value='1'> Crear regla para "
+                        f"este remitente</label><button>Clasificar</button></form></td>")
+
             rows = "".join(
                 f"<tr><td class='date'>{e(_fmt(m.date, s))}</td><td class='from'>{e(m.sender_display)}</td>"
-                f"<td class='subject'>{e(m.subject or '(sin asunto)')}</td></tr>" for m in msgs)
+                f"<td class='subject'>{e(m.subject or '(sin asunto)')}</td>{classify_form(m)}</tr>" for m in msgs)
             pills = "".join(
                 f"<a class='{'on' if k == period else ''}' "
                 f"href='{e('/label?' + urlencode({'account': acc.id, 'label': label, 'period': k}))}'>{e(n)}</a>"
@@ -496,8 +552,13 @@ def make_handler(app: App):
             return (f"<h1>{e(label)}</h1><div class='filters'><div class='pills'>{pills}</div></div>"
                     f"<p class='note'>{e(acc.id)} · {e(dict(stats.PERIODS)[period])} · "
                     f"mostrando {len(msgs)} de {total} (leído ahora de Gmail, no se guarda)</p>"
-                    f"<div class='card'><div class='scroll'><table class='stack subjects'><tr><th>Fecha</th><th>Remitente</th>"
-                    f"<th>Asunto</th></tr>{rows}</table></div></div>"), datos
+                    + ("<p class='note'>Estos correos no los cubría ninguna regla. Elige su etiqueta: se le pone en "
+                       "Gmail y se le quita «Por revisar». Con «Crear regla» los siguientes de ese remitente se "
+                       "clasificarán solos.</p>" if review and msgs else "")
+                    + ("<p class='msg error'>No tienes etiquetas propias en Gmail a las que mover estos correos.</p>"
+                       if review and msgs and not choices else "")
+                    + f"<div class='card'><div class='scroll'><table class='stack subjects'><tr><th>Fecha</th><th>Remitente</th>"
+                    f"<th>Asunto</th>{'<th>Clasificar</th>' if review else ''}</tr>{rows}</table></div></div>"), datos
 
         def rules_page(self, s: Settings, csrf):
             parts = ["<h1>Reglas</h1><p class='note'>Solo lectura. Se editan en config/rules/ "

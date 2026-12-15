@@ -70,6 +70,8 @@ def env(tmp_path):
         r = dict(raw)
         if state["networks"]:
             r["web"] = {"allowed_networks": state["networks"]}
+        if state.get("fallback"):
+            r["general"] = {"fallback_label": state["fallback"]}
         return parse_settings(r, tmp_path)
 
     s = loader()
@@ -100,6 +102,7 @@ def env(tmp_path):
 
     app = App(loader, opener_factory=lambda vault: opener)
     state["app"] = app
+    state["gmail"] = gmail
     httpd = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(app))
     t = threading.Thread(target=httpd.serve_forever, daemon=True)
     t.start()
@@ -704,3 +707,123 @@ def test_not_found_page_links_home(env):
     c.login()
     r, body = c.req("GET", "/nada")
     assert r.status == 404 and "<a class='button' href='/'>" in body
+
+
+# ----- clasificar a mano «Por revisar» -----
+
+@pytest.fixture
+def review(env):
+    """Entorno con «Por revisar» configurada y dos correos en ella."""
+    c, state, v = env
+    state["fallback"] = "Por revisar"
+    g = state["gmail"]
+    now = datetime.now(timezone.utc).strftime("%a, %d %b %Y %H:%M:%S +0000")
+    for uid, sender in ((7, "nuevo@tienda.test"), (8, "otro@banco.test")):
+        m = msg(uid, sender, labels=("\\Inbox", "Por revisar"), date=now)
+        g.messages[m.uid] = m
+    c.login()
+    return c, state, g
+
+
+def _token(body):
+    return body.split("name='csrf' value='")[1].split("'")[0]
+
+
+def _review_form(c, g, uid="7", label="Compras", **extra):
+    _, body = c.view("/label?" + urlencode({"account": "uno", "label": "Por revisar", "period": "7d"}))
+    return {"csrf": _token(body), "account": "uno", "uid": uid, "msgid": g.messages[uid].msgid,
+            "period": "7d", "label": label, **extra}
+
+
+def test_review_list_offers_label_choice_per_email(review):
+    c, state, g = review
+    _, body = c.view("/label?" + urlencode({"account": "uno", "label": "Por revisar", "period": "7d"}))
+    _balanced(body)
+    assert body.count("<form class='review' method='post' action='/review'>") == 2
+    assert "<option value='Compras'>Compras</option>" in body
+    assert "<option value='Por revisar'>" not in body  # no se ofrece la propia «Por revisar»
+    assert "name='regla' value='1'" in body and "<th>Clasificar</th>" in body
+    # en otras etiquetas no hay formulario
+    _, body = c.view("/label?" + urlencode({"account": "uno", "label": "Compras", "period": "7d"}))
+    assert "action='/review'" not in body
+
+
+def test_review_moves_email_to_chosen_label(review):
+    c, state, g = review
+    r, _ = c.req("POST", "/review", _review_form(c, g))
+    assert r.status == 303
+    loc = r.getheader("Location")
+    assert loc.startswith("/label?") and "hecho=Compras" in loc and "label=Por+revisar" in loc
+    assert ("7", "Compras") in g.stored and ("7", "Por revisar") in g.removed
+    assert "Por revisar" not in g.messages["7"].labels and "Compras" in g.messages["7"].labels
+    assert g.messages["8"].labels == ["\\Inbox", "Por revisar"]  # el otro, intacto
+    _, body = c.view(loc)
+    assert "Correo clasificado en «Compras»." in body
+    assert "nuevo@tienda.test" not in body  # ya no está en la lista
+    s = state["app"].load_settings()
+    db = dbm.connect(s.db_path)
+    assert db.execute("SELECT label, rule_source, applied FROM messages WHERE msgid='g7'").fetchone() == ("Compras", "manual", 1)
+    db.close()
+    assert not (s.rules_dir / "uno.toml").exists()  # sin marcar la casilla no se crea regla
+
+
+def test_review_can_create_sender_rule_once(review):
+    from roost.config import load_rules
+    c, state, g = review
+    r, _ = c.req("POST", "/review", _review_form(c, g, regla="1"))
+    assert "regla=nueva" in r.getheader("Location")
+    s = state["app"].load_settings()
+    [rule] = [x for x in load_rules(s, "uno") if x.source == "manual"]
+    assert (rule.kind, rule.value, rule.label) == ("address", "nuevo@tienda.test", "Compras")
+    # otro correo del mismo remitente: la regla no se duplica
+    g.messages["9"] = msg(9, "nuevo@tienda.test", labels=("\\Inbox", "Por revisar"),
+                          date=g.messages["7"].date)
+    r, _ = c.req("POST", "/review", _review_form(c, g, uid="9", regla="1"))
+    assert "regla=ya" in r.getheader("Location")
+    assert len([x for x in load_rules(s, "uno") if x.source == "manual"]) == 1
+    _, body = c.view(r.getheader("Location"))
+    assert "Ya había una regla manual" in body
+
+
+def test_review_rejects_bad_requests(review):
+    c, state, g = review
+    form = _review_form(c, g)
+    r, _ = c.req("POST", "/review", {**form, "csrf": "falso"})
+    assert r.status == 403
+    for bad, why in (({"label": "Inventada"}, "no existe en Gmail"),
+                     ({"label": "Por revisar"}, "no se puede elegir"),
+                     ({"label": "[Gmail]/Spam"}, "no válida"),
+                     ({"msgid": "otro"}, "ha cambiado"),
+                     ({"uid": "99"}, "ya no está"),
+                     ({"uid": "7 OR 1"}, "no válido")):
+        r, _ = c.req("POST", "/review", {**form, **bad})
+        loc = r.getheader("Location")
+        assert r.status == 303 and "aviso=" in loc, bad
+        _, body = c.view(loc)
+        assert why in body and "msg error" in body, (bad, why)
+    assert g.stored == [] and g.removed == []  # no se ha tocado nada
+
+
+def test_review_gmail_failure_is_reported(review):
+    c, state, g = review
+    form = _review_form(c, g)
+    state["fail"] = True
+    r, _ = c.req("POST", "/review", form)
+    state["fail"] = False
+    _, body = c.view(r.getheader("Location"))
+    assert "No se pudo clasificar en Gmail" in body
+
+
+def test_review_needs_session(env):
+    c, *_ = env
+    r, _ = c.req("POST", "/review", {"account": "uno", "uid": "1", "label": "Compras"})
+    assert r.status == 303 and r.getheader("Location") == "/login"
+
+
+def test_review_refreshes_cached_stats(review):
+    c, state, g = review
+    c.view("/?period=7d")
+    opens = state["opens"]
+    c.req("POST", "/review", _review_form(c, g))
+    c.view("/?period=7d")
+    assert state["opens"] > opens + 1  # clasificar abrió Gmail y las estadísticas volvieron a leerlo

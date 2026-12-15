@@ -117,6 +117,12 @@ class LiveStats:
                               LiveCounts(aid, datetime.now(timezone.utc), error=timeout_error(deadline), timed_out=True))
         return [found[a.id] for a in accounts]
 
+    def forget(self, account_id: str) -> None:
+        """Olvida lo guardado de una cuenta (p. ej. tras clasificar a mano): la próxima carga lee Gmail."""
+        with self._lock:
+            for key in [k for k in self._cache if k[0] == account_id]:
+                del self._cache[key]
+
     def _work(self, a, period: str, start: datetime | None, opener) -> LiveCounts:
         try:
             with opener(a) as g:

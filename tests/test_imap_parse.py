@@ -45,3 +45,22 @@ def test_parse_fetch():
     assert m.sender_display == "Tienda Ejemplo <ventas@tienda.test>"
     assert m.subject == "Tu pedido está en camino"
     assert m.user_labels == ["Compras"]
+
+
+def test_add_and_remove_label_send_gmail_store_commands():
+    from roost.imap import GmailImap
+
+    class Conn:
+        calls = []
+
+        def uid(self, *args):
+            self.calls.append(args)
+            return "OK", [b""]
+
+    g = GmailImap.__new__(GmailImap)
+    g.conn = Conn()
+    g._known_labels = {"Por revisar", "Compras"}
+    g.add_label(b"7", "Compras")
+    g.remove_label("7", "Por revisar")
+    assert g.conn.calls == [("STORE", b"7", "+X-GM-LABELS", '("Compras")'),
+                            ("STORE", b"7", "-X-GM-LABELS", '("Por revisar")')]

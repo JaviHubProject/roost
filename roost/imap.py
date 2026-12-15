@@ -237,3 +237,7 @@ class GmailImap:
         uid = uid if isinstance(uid, bytes) else uid.encode()
         self.ensure_label(label)
         self._ok(*self.conn.uid("STORE", uid, "+X-GM-LABELS", f"({quote_mailbox(label)})"), "STORE")
+
+    def remove_label(self, uid: bytes | str, label: str) -> None:
+        uid = uid if isinstance(uid, bytes) else uid.encode()
+        self._ok(*self.conn.uid("STORE", uid, "-X-GM-LABELS", f"({quote_mailbox(label)})"), "STORE")
