@@ -350,7 +350,7 @@ table.subjects tr:has(td.pick input:checked) td{background:rgba(127,176,255,.09)
   /* como los chips de Kalorika: fila desplazable de píldoras de cristal sueltas */
   /* Filtros en una sola fila: desplegables (filter_bar en server.py) en lugar de las píldoras */
   .filters{display:none}
-  .filterbar{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;margin:8px 0 2px}
+  .filterbar{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;margin:8px 0 14px}
   .filterbar.n2{grid-template-columns:repeat(2,minmax(0,1fr))}
   /* Menú propio de cristal (details.dd), no el selector del sistema */
   .dd{position:relative;min-width:0}
@@ -375,7 +375,7 @@ table.subjects tr:has(td.pick input:checked) td{background:rgba(127,176,255,.09)
   .dd .menu a:hover,.dd .menu a:focus-visible{background:rgba(255,255,255,.08);outline:none}
   .dd .menu a[aria-current]{color:var(--logo);background:linear-gradient(180deg,#fff,#E3E9F4)}
   .dd .menu a[aria-current]::after{content:"";flex:none;width:5px;height:10px;border:solid var(--logo);border-width:0 2px 2px 0;transform:rotate(45deg) translate(-2px,-2px)}
-  .filterbar + .note{margin:6px 0 0;font-size:.76rem}
+  .filterbar + .note{margin:0 0 10px;font-size:.76rem}
   /* (Píldoras, si se vieran:) una fila fina por grupo, desplazable, con la etiqueta a la izquierda */
   .filters{flex-direction:column;flex-wrap:nowrap;gap:2px;margin:8px 0 4px}
   .pills{flex-wrap:nowrap;overflow-x:auto;align-self:stretch;gap:5px;background:none;border:0;box-shadow:none;-webkit-backdrop-filter:none;backdrop-filter:none;padding:3px 10px;margin:0 -10px;scrollbar-width:none}

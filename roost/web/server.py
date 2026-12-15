@@ -221,7 +221,8 @@ def filter_bar(groups) -> str:
         menus += (f"<details class='dd'><summary><span class='lbl'>{e(title)}</span>"
                   f"<span class='val'>{e(current)}</span></summary>"
                   f"<div class='menu' role='group' aria-label='{e(title)}'>{links}</div></details>")
-    return f"<nav class='filterbar n{len(groups)}' aria-label='Filtros'>{menus}</nav>"
+    # <div> y no <nav>: las reglas de «nav» (menú principal) le pondrían overflow y recortarían el menú.
+    return f"<div class='filterbar n{len(groups)}' role='group' aria-label='Filtros'>{menus}</div>"
 
 
 def _label_href(account: str, label: str, period: str) -> str:
@@ -613,7 +614,8 @@ def make_handler(app: App):
             order = q.get("orden", [""])[0]
             order = order if order in dict(ORDERS) else ORDERS[0][0]
             opener = app.opener_factory(vault)
-            counts = app.live.get(shown, period, stats.period_start(period, s.tz), opener, deadline=app.deadline)
+            counts = app.live.get(shown, period, stats.period_start(period, s.tz), opener, deadline=app.deadline,
+                                  latest=order == "recientes")  # fechas solo con «Más reciente»: son más consultas
             if app.prefetch:  # el resto de periodos de todas las cuentas, para que cambiar de filtro sea inmediato
                 app.live.prefetch(s.accounts, {k: stats.period_start(k, s.tz) for k, _ in stats.PERIODS}, opener)
             db = dbm.connect(s.db_path)

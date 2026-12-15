@@ -14,6 +14,8 @@ Formato basado en [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/). V
 - Colores de énfasis del logo (azul marino `#101D37` y blanco) en lugar del degradado azul y morado: lo elegido va en blanco con texto marino y las acciones en marino con borde blanco.
 
 ### Corregido
+- Móvil: los menús de filtros no se abrían (la fila iba en un `<nav>` y heredaba el `overflow` del menú principal, que los recortaba) y la fila quedaba pegada a la tarjeta de debajo.
+- *Estadísticas* tardaba más desde «Más reciente»: la fecha del último correo de cada etiqueta se pedía siempre. Ahora solo con ese orden.
 - CI en rojo desde «Estadísticas por carpetas…»: un f-string usaba sus mismas comillas dentro de `{…}`, algo que Python 3.11 (el mínimo de Roost) no admite. En 3.12 o posterior funcionaba.
 - *Por revisar* y *Cambiar etiqueta* en el móvil: con *Aplicar también a sus correos anteriores* a la vista, el formulario se salía de la tarjeta. Ahora los textos de los interruptores saltan de línea.
 - *Por revisar*: al clasificar un correo, se le ponía la etiqueta elegida pero seguía en *Por revisar* (Gmail no quita por IMAP la etiqueta de la carpeta abierta, aunque responde OK). Ahora las etiquetas se cambian desde *Todos*, localizando el correo por su `X-GM-MSGID`. Los que se quedaron con las dos etiquetas salen al volver a clasificarlos o al quitarles *Por revisar* en Gmail.

@@ -99,6 +99,11 @@ def count_account(g, period: str, start: datetime | None, latest: dict | None = 
     return total, rows
 
 
+def _key(account_id: str, period: str, latest: bool = False) -> tuple[str, str]:
+    """Clave de la caché: las cifras con fechas (orden «Más reciente») van aparte de las normales."""
+    return (account_id, period + ("+recientes" if latest else ""))
+
+
 class LiveStats:
     def __init__(self, ttl: float = CACHE_SECONDS):
         self.ttl = ttl
@@ -108,25 +113,28 @@ class LiveStats:
         self._lock = threading.Lock()
 
     def get(self, accounts, period: str, start: datetime | None, opener,
-            deadline: float | None = None) -> list[LiveCounts]:
+            deadline: float | None = None, latest: bool = False) -> list[LiveCounts]:
         """Un LiveCounts por cuenta, en el mismo orden. Solo consulta Gmail para lo que no está en caché.
 
         Espera como mucho `deadline` segundos (por defecto DEADLINE_SECONDS): las cuentas que no
         respondan a tiempo vuelven con `timed_out`. Si ya hay una consulta en curso para la misma
-        cuenta y periodo (un "Reintentar"), se espera a esa en lugar de abrir otra conexión."""
+        cuenta y periodo (un "Reintentar"), se espera a esa en lugar de abrir otra conexión.
+
+        `latest`: además, la fecha del último correo de cada etiqueta (orden «Más reciente»). Es una
+        consulta más por etiqueta, así que va aparte en la caché y solo se pide con ese orden."""
         deadline = DEADLINE_SECONDS if deadline is None else deadline
         found, pending = {}, {}
         now = _clock()
         with self._lock:
             for a in accounts:
-                key = (a.id, period)
+                key = _key(a.id, period, latest)
                 hit = self._cache.get(key)
                 if hit and now - hit[0] < self.ttl:
                     found[a.id] = hit[1]
                 elif key in self._inflight:
                     pending[a.id] = self._inflight[key]
                 else:
-                    pending[a.id] = self._inflight[key] = in_background(self._work, a, period, start, opener)
+                    pending[a.id] = self._inflight[key] = in_background(self._work, a, period, start, opener, latest)
 
         if pending:
             wait(pending.values(), timeout=deadline)
@@ -178,18 +186,19 @@ class LiveStats:
             for key in [k for k in self._cache if k[0] == account_id]:
                 del self._cache[key]
 
-    def _work(self, a, period: str, start: datetime | None, opener) -> LiveCounts:
+    def _work(self, a, period: str, start: datetime | None, opener, latest: bool = False) -> LiveCounts:
+        key = _key(a.id, period, latest)
         try:
-            latest: dict[str, str] = {}
+            dates: dict[str, str] | None = {} if latest else None
             with opener(a) as g:
-                total, rows = count_account(g, period, start, latest)
-            lc = LiveCounts(a.id, datetime.now(timezone.utc), total, rows, latest)
+                total, rows = count_account(g, period, start, dates)
+            lc = LiveCounts(a.id, datetime.now(timezone.utc), total, rows, dates or {})
         except Exception as ex:
             log.error("Estadísticas de %s: %s", a.id, ex)
             lc = LiveCounts(a.id, datetime.now(timezone.utc), error="No se pudo leer de Gmail.")
         # Antes de entregar el resultado: así la siguiente carga ya lo ve en caché (o reintenta).
         with self._lock:
             if not lc.error:  # los fallos no se guardan: se reintenta en la siguiente carga
-                self._cache[(a.id, period)] = (_clock(), lc)
-            self._inflight.pop((a.id, period), None)
+                self._cache[key] = (_clock(), lc)
+            self._inflight.pop(key, None)
         return lc

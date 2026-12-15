@@ -1280,8 +1280,12 @@ def test_filter_bar_one_row_of_glass_menus(env):
     c, *_ = env
     c.login()
     _, body = c.view("/?period=7d&orden=cantidad")
-    bar = body.split("<nav class='filterbar n3' aria-label='Filtros'>")[1].split("</nav>")[0]
+    bar = body.split("<div class='filterbar n3' role='group' aria-label='Filtros'>")[1].split("</div></details></div>")[0]
     assert "<select" not in bar and bar.count("<details class='dd'>") == 3
+    # No puede ir dentro de un <nav>: en el móvil «nav» lleva overflow y recortaba el menú abierto.
+    assert "<nav class='filterbar" not in body
+    css = c.req("GET", "/style.css")[1]
+    assert ".filterbar{overflow" not in css and ".dd{overflow" not in css
     assert "<span class='lbl'>Periodo</span><span class='val'>7 días</span></summary>" in bar
     assert "<span class='lbl'>Cuenta</span><span class='val'>Todas</span>" in bar
     assert "<a href='/?period=7d&amp;orden=cantidad' aria-current='true'>7 días</a>" in bar
@@ -1289,7 +1293,7 @@ def test_filter_bar_one_row_of_glass_menus(env):
     assert "<a href='/?period=7d&amp;account=uno&amp;orden=cantidad'>uno</a>" in bar
     assert "<a href='/?period=7d'>Carpetas</a>" in bar  # el orden por defecto no va en la URL
     _, body = c.view("/label?" + urlencode({"account": "uno", "label": "Compras", "period": "7d", "orden": "asunto"}))
-    bar = body.split("<nav class='filterbar n2' aria-label='Filtros'>")[1].split("</nav>")[0]
+    bar = body.split("<div class='filterbar n2' role='group' aria-label='Filtros'>")[1].split("</div></details></div>")[0]
     assert "<span class='val'>Asunto</span>" in bar and "account=uno" in bar and "label=Compras" in bar
     assert "uno · 7 días · mostrando" in body
     _, js = c.req("GET", "/app.js")
@@ -1347,3 +1351,18 @@ def test_new_account_not_in_saved_order_goes_last(env):
     state["more_accounts"] = ["dos", "nueva"]
     _, body = c.req("GET", "/accounts")
     assert body.index(">dos<") < body.index(">uno<") < body.index(">nueva<")
+
+
+def test_label_dates_only_fetched_for_most_recent_order(env):
+    """La fecha del último correo de cada etiqueta cuesta una consulta más por etiqueta: solo con «Más reciente»."""
+    c, state, _ = env
+    g = state["gmail"]
+    calls = []
+    orig = g.fetch
+    g.fetch = lambda uids, *a, **k: (calls.append(list(uids)), orig(uids, *a, **k))[1]
+    c.login()
+    c.view("/?period=all")
+    c.view("/?period=all&orden=cantidad")
+    assert calls == []
+    c.view("/?period=all&orden=recientes")
+    assert calls  # ahora sí
