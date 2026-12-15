@@ -7,6 +7,7 @@ pierde al reiniciarlo; no se escribe nada en disco.
 
 from __future__ import annotations
 
+import email.utils
 import logging
 import threading
 import time
@@ -38,6 +39,7 @@ class LiveCounts:
     fetched_at: datetime  # UTC
     total: int | None = None  # correos distintos con alguna etiqueta tuya; None si no se pudo contar
     by_label: list[tuple[str, int]] = field(default_factory=list)
+    latest: dict[str, str] = field(default_factory=dict)  # etiqueta -> fecha (ISO, UTC) de su último correo
     error: str = ""
     timed_out: bool = False
 
@@ -66,15 +68,30 @@ def _criteria(period: str, start: datetime | None, raw: str = "") -> tuple[str, 
     return crit or ("ALL",)
 
 
-def count_account(g, period: str, start: datetime | None) -> tuple[int | None, list[tuple[str, int]]]:
+def _iso(date_header: str) -> str:
+    """Cabecera Date -> ISO en UTC ('' si no se entiende). Sirve para ordenar por «Más reciente»."""
+    try:
+        dt = email.utils.parsedate_to_datetime(date_header)
+        dt = dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+        return dt.astimezone(timezone.utc).isoformat(timespec="seconds")
+    except Exception:
+        return ""
+
+
+def count_account(g, period: str, start: datetime | None, latest: dict | None = None):
+    """(total, [(etiqueta, correos)]). Si se pasa `latest`, apunta en él la fecha del último correo
+    de cada etiqueta (una consulta pequeña más por etiqueta: solo la cabecera Date del último UID)."""
     rows = []
     crit = _criteria(period, start)
     for label in g.list_labels():
         if not is_learnable_label(label) or not g.select(label, readonly=True):
             continue
-        n = len(g.search(*crit))
-        if n:
-            rows.append((label, n))
+        uids = g.search(*crit)
+        if uids:
+            rows.append((label, len(uids)))
+            if latest is not None:
+                last = g.fetch(uids[-1:])
+                latest[label] = _iso(last[0].date) if last else ""
     rows.sort(key=lambda r: (-r[1], r[0].lower()))
     total = None
     if g.select_all_mail():
@@ -163,9 +180,10 @@ class LiveStats:
 
     def _work(self, a, period: str, start: datetime | None, opener) -> LiveCounts:
         try:
+            latest: dict[str, str] = {}
             with opener(a) as g:
-                total, rows = count_account(g, period, start)
-            lc = LiveCounts(a.id, datetime.now(timezone.utc), total, rows)
+                total, rows = count_account(g, period, start, latest)
+            lc = LiveCounts(a.id, datetime.now(timezone.utc), total, rows, latest)
         except Exception as ex:
             log.error("Estadísticas de %s: %s", a.id, ex)
             lc = LiveCounts(a.id, datetime.now(timezone.utc), error="No se pudo leer de Gmail.")

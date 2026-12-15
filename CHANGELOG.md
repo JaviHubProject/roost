@@ -4,6 +4,14 @@ Formato basado en [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/). V
 
 ## [Sin publicar]
 
+### Añadido
+- *Cuentas*: botones ↑ ↓ para elegir en qué orden salen las cuentas en *Estadísticas* (cifras, pestañas y tarjetas). Se guarda en `data/roost.db`; `config/roost.toml` no se toca.
+- *Estadísticas*: orden «Más reciente», con la etiqueta que recibió el último correo arriba y la fecha de ese correo al lado.
+
+### Cambiado
+- *Estadísticas* ordena por «Carpetas» por defecto.
+- En el móvil, los filtros (periodo, cuenta y orden) son desplegables en una sola fila en vez de tres filas de botones.
+
 ### Corregido
 - CI en rojo desde «Estadísticas por carpetas…»: un f-string usaba sus mismas comillas dentro de `{…}`, algo que Python 3.11 (el mínimo de Roost) no admite. En 3.12 o posterior funcionaba.
 - *Por revisar* y *Cambiar etiqueta* en el móvil: con *Aplicar también a sus correos anteriores* a la vista, el formulario se salía de la tarjeta. Ahora los textos de los interruptores saltan de línea.

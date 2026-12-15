@@ -72,6 +72,8 @@ def env(tmp_path):
             r["web"] = {"allowed_networks": state["networks"]}
         if state.get("fallback"):
             r["general"] = {"fallback_label": state["fallback"]}
+        if state.get("more_accounts"):
+            r["account"] = raw["account"] + [{"id": a, "email": f"{a}@example.test"} for a in state["more_accounts"]]
         return parse_settings(r, tmp_path)
 
     s = loader()
@@ -370,7 +372,7 @@ def test_accounts_rejects_bad_input(env, toml):
 def test_stats_live_from_gmail(env):
     c, *_ = env
     c.login()
-    r, body = c.view("/?period=30d")
+    r, body = c.view("/?period=30d&orden=cantidad")
     assert r.status == 200
     assert "Leído de Gmail el" in body and "caché 5 minutos" in body
     assert "<a href='/label?account=uno&amp;label=Compras&amp;period=30d'>Compras</a></td><td class='num'>1</td>" in body
@@ -465,7 +467,7 @@ def test_page_responds_without_waiting_for_gmail(env):
 def test_json_routes_return_the_same_data(env):
     c, *_ = env
     c.login()
-    r, data = c.req("GET", "/api/estadisticas?period=30d")
+    r, data = c.req("GET", "/api/estadisticas?period=30d&orden=cantidad")
     j = json.loads(data)
     assert r.status == 200 and r.getheader("Content-Type") == "application/json; charset=utf-8"
     assert "default-src 'none'" in r.getheader("Content-Security-Policy")
@@ -982,13 +984,29 @@ def test_stats_default_24h_and_order_pills(env):
     c, state, _ = env
     c.login()
     _, body = c.view("/")
-    assert c.last_json["datos"]["periodo"] == "24h" and c.last_json["datos"]["orden"] == "cantidad"
+    assert c.last_json["datos"]["periodo"] == "24h" and c.last_json["datos"]["orden"] == "carpetas"
+    assert "<ul class='tree'>" in body  # por defecto, por carpetas
     assert "<a class='on' href='/?period=24h'>24 horas</a>" in body
-    assert "<span class='lbl'>Orden</span><a class='on' href='/?period=24h'>Cantidad</a>" in body
-    assert "<a class='' href='/?period=24h&amp;orden=carpetas'>Carpetas</a>" in body
-    _, body = c.view("/?period=7d&orden=carpetas")
-    assert "<ul class='tree'>" in body and c.last_json["datos"]["orden"] == "carpetas"
-    assert "href='/?period=30d&amp;orden=carpetas'" in body  # el orden se mantiene al cambiar de periodo
+    assert ("<span class='lbl'>Orden</span><a class='on' href='/?period=24h'>Carpetas</a>"
+            "<a class='' href='/?period=24h&amp;orden=cantidad'>Cantidad</a>"
+            "<a class='' href='/?period=24h&amp;orden=recientes'>Más reciente</a>") in body
+    _, body = c.view("/?period=7d&orden=cantidad")
+    assert "<ul class='tree'>" not in body and c.last_json["datos"]["orden"] == "cantidad"
+    assert "href='/?period=30d&amp;orden=cantidad'" in body  # el orden se mantiene al cambiar de periodo
+
+
+def test_stats_order_most_recent(env):
+    c, state, _ = env
+    g = state["gmail"]
+    g.messages["40"] = msg(40, "a@x.test", labels=("Viejas",), date="Mon, 07 Dec 2026 10:00:00 +0000")
+    g.messages["41"] = msg(41, "a@x.test", labels=("Viejas",), date="Tue, 08 Dec 2026 10:00:00 +0000")
+    g.messages["42"] = msg(42, "a@x.test", labels=("Nueva",), date="Tue, 15 Dec 2026 11:30:00 +0000")
+    c.login()
+    _, body = c.view("/?period=all&orden=recientes")
+    card = body.split("<div class='grid'>")[1]
+    # Nueva (15/12) antes que Viejas (08/12) aunque Viejas tenga más correos; se ve la fecha del último.
+    assert card.index(">Nueva</a>") < card.index(">Viejas</a>")
+    assert ">Viejas</a> <small class='when'>08/12 10:00</small>" in card
 
 
 def test_prefetch_loads_every_period_with_one_connection_at_a_time():
@@ -1249,3 +1267,75 @@ def test_move_rule_applied_to_past_emails(casa):
     assert "pasados=1" in r.getheader("Location")
     state["app"].backfill.wait(5)
     assert g.messages["30"].labels == ["Compras"]  # sale de la etiqueta de la que se movía
+
+
+# ---------- Filtros en una línea (móvil) y orden de las cuentas ----------
+
+def test_filter_bar_one_row_of_selects(env):
+    c, *_ = env
+    c.login()
+    _, body = c.view("/?period=7d&orden=carpetas")
+    bar = body.split("<form class='filterbar n3' method='get' action='/'>")[1].split("</form>")[0]
+    assert "<select name='period' aria-label='Periodo'>" in bar and "<option value='7d' selected>7 días</option>" in bar
+    assert "<option value='' selected>Todas</option>" in bar and "<option value='uno'>uno</option>" in bar
+    assert "<option value='carpetas' selected>Carpetas</option>" in bar
+    assert "<noscript><button>Aplicar</button></noscript>" in bar
+    _, body = c.view("/label?" + urlencode({"account": "uno", "label": "Compras", "period": "7d", "orden": "asunto"}))
+    bar = body.split("<form class='filterbar n2' method='get' action='/label'>")[1].split("</form>")[0]
+    assert "<input type='hidden' name='account' value='uno'>" in bar and "name='label' value='Compras'" in bar
+    assert "<option value='asunto' selected>Asunto</option>" in bar
+    _, js = c.req("GET", "/app.js")
+    assert "form.filterbar select" in js and "sel.form.submit()" in js
+
+
+def _account_order_form(c):
+    _, body = c.req("GET", "/accounts")
+    return _token(body)
+
+
+def test_accounts_can_be_reordered_and_stats_follow(env):
+    c, state, _ = env
+    state["more_accounts"] = ["dos", "tres"]
+    c.login()
+    _, body = c.req("GET", "/accounts")
+    assert body.index(">uno<") < body.index(">dos<") < body.index(">tres<")
+    assert "aria-label='Subir tres'" in body and "aria-label='Subir uno'" not in body  # la primera no sube
+    token = _token(body)
+    r, _ = c.req("POST", "/accounts/order", {"csrf": token, "account": "tres", "dir": "up"})
+    assert r.status == 303 and r.getheader("Location") == "/accounts"
+    c.req("POST", "/accounts/order", {"csrf": token, "account": "tres", "dir": "up"})
+    _, body = c.req("GET", "/accounts")
+    assert body.index(">tres<") < body.index(">uno<") < body.index(">dos<")
+    _, body = c.view("/?period=7d")
+    tiles = body.split("<div class='tiles'>")[1]
+    assert tiles.index("<span>tres</span>") < tiles.index("<span>uno</span>") < tiles.index("<span>dos</span>")
+    accp = body.split("<span class='lbl'>Cuenta</span>")[1]
+    assert accp.index(">tres<") < accp.index(">uno<")
+    assert [x["cuenta"] for x in c.last_json["datos"]["cuentas"]] == ["tres", "uno", "dos"]
+    # Bajar la última o subir la primera no cambia nada; una cuenta que no existe, tampoco.
+    for acc, d in (("tres", "up"), ("dos", "down"), ("nadie", "up")):
+        c.req("POST", "/accounts/order", {"csrf": token, "account": acc, "dir": d})
+    assert [x["cuenta"] for x in c.view("/?period=7d") and c.last_json["datos"]["cuentas"]] == ["tres", "uno", "dos"]
+
+
+def test_account_order_needs_csrf_and_session(env):
+    c, state, _ = env
+    state["more_accounts"] = ["dos"]
+    r, _ = c.req("POST", "/accounts/order", {"csrf": "x", "account": "dos", "dir": "up"})
+    assert r.status == 303 and r.getheader("Location") == "/login"
+    c.login()
+    r, _ = c.req("POST", "/accounts/order", {"csrf": "falso", "account": "dos", "dir": "up"})
+    assert r.status == 403
+    _, body = c.req("GET", "/accounts")
+    assert body.index(">uno<") < body.index(">dos<")
+
+
+def test_new_account_not_in_saved_order_goes_last(env):
+    c, state, _ = env
+    state["more_accounts"] = ["dos"]
+    c.login()
+    _, body = c.req("GET", "/accounts")
+    c.req("POST", "/accounts/order", {"csrf": _token(body), "account": "dos", "dir": "up"})
+    state["more_accounts"] = ["dos", "nueva"]
+    _, body = c.req("GET", "/accounts")
+    assert body.index(">dos<") < body.index(">uno<") < body.index(">nueva<")

@@ -12,6 +12,12 @@ document.addEventListener("change", (ev) => {
   document.querySelectorAll("input[type=checkbox][name='" + todos.dataset.todos + "'][form]")
     .forEach((c) => { c.checked = todos.checked; });
 });
+// Filtros del móvil (form.filterbar): al elegir en un desplegable se aplica sin pulsar nada más.
+// La página nueva sale al momento con la animación de carga, así que no hace falta otra capa.
+document.addEventListener("change", (ev) => {
+  const sel = ev.target.closest("form.filterbar select");
+  if (sel) sel.form.submit();
+});
 document.addEventListener("click", (ev) => {
   const fila = ev.target.closest("table.subjects tr");
   if (!fila || ev.target.closest("a, input, label, button, select")) return;

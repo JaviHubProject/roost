@@ -76,6 +76,11 @@ h2 .count{background:rgba(127,176,255,.14);border:1px solid rgba(127,176,255,.25
 
 /* Pestañas de periodo y de cuenta: el mismo lenguaje que el menú */
 .filters{display:flex;flex-wrap:wrap;gap:8px;margin:14px 0 6px}
+.filterbar{display:none}  /* solo en el móvil: ver @media(max-width:640px) */
+td.order{width:1%;white-space:nowrap}
+td.order form{display:inline;margin:0}
+td.order button{min-height:32px;min-width:32px;padding:4px 10px;margin-right:4px;font-size:.9rem;font-weight:900;background:rgba(255,255,255,.08);border:1px solid var(--rim);box-shadow:none}
+td.order button:disabled{opacity:.3;cursor:default;filter:none}
 .pills{display:flex;flex-wrap:wrap;gap:3px;align-items:center;align-self:flex-start;max-width:100%;border-radius:999px;padding:4px}
 .pills .lbl{font-size:.68rem;font-weight:800;text-transform:uppercase;letter-spacing:.12em;color:var(--dim);padding:0 8px 0 10px}
 .pills a{padding:7px 14px;border-radius:999px;color:var(--mut);text-decoration:none;font-size:.78rem;font-weight:800;letter-spacing:.04em;text-transform:uppercase;white-space:nowrap;transition:background .2s,color .2s}
@@ -296,6 +301,7 @@ details[open]>summary.trow::before{transform:rotate(45deg)}
 summary.trow:hover,div.trow:hover{background:rgba(255,255,255,.035)}
 .tree li:last-child>.trow,.tree li:last-child>details:not([open])>.trow{border-bottom:0}
 .tn{min-width:0;overflow-wrap:anywhere}
+small.when{color:var(--dim);font-size:.76rem;font-weight:600;font-variant-numeric:tabular-nums;white-space:nowrap}
 .tn a{text-decoration:none;font-weight:600}
 .tn a:hover{text-decoration:underline}
 .tn span{font-weight:700;color:var(--txt)}
@@ -342,7 +348,16 @@ table.subjects tr:has(td.pick input:checked) td{background:rgba(127,176,255,.09)
   h1{font-size:1.4rem}
   .card{padding:15px;border-radius:20px}
   /* como los chips de Kalorika: fila desplazable de píldoras de cristal sueltas */
-  /* Filtros compactos: una fila fina por grupo, desplazable, con la etiqueta a la izquierda */
+  /* Filtros en una sola fila: desplegables (filter_bar en server.py) en lugar de las píldoras */
+  .filters{display:none}
+  .filterbar{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;margin:8px 0 2px}
+  .filterbar.n2{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .filterbar label{display:flex;flex-direction:column;gap:3px;min-width:0}
+  .filterbar .lbl{font-size:.56rem;font-weight:800;letter-spacing:.1em;text-transform:uppercase;color:var(--dim);padding-left:11px}
+  .filterbar select{min-height:34px;padding:6px 26px 6px 11px;font-size:.76rem;font-weight:700;text-overflow:ellipsis;white-space:nowrap}
+  .filterbar .glass-select::after{right:11px;width:6px;height:6px}
+  .filterbar + .note{margin:6px 0 0;font-size:.76rem}
+  /* (Píldoras, si se vieran:) una fila fina por grupo, desplazable, con la etiqueta a la izquierda */
   .filters{flex-direction:column;flex-wrap:nowrap;gap:2px;margin:8px 0 4px}
   .pills{flex-wrap:nowrap;overflow-x:auto;align-self:stretch;gap:5px;background:none;border:0;box-shadow:none;-webkit-backdrop-filter:none;backdrop-filter:none;padding:3px 10px;margin:0 -10px;scrollbar-width:none}
   .pills::-webkit-scrollbar{display:none}

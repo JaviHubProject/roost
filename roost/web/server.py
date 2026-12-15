@@ -33,7 +33,8 @@ log = logging.getLogger("roost.web")
 COOKIE = "roost_session"
 MAX_SUBJECTS = 100
 DEFAULT_PERIOD = "24h"  # lo que se ve al entrar: lo más ligero; el resto de periodos se precarga
-ORDERS = (("cantidad", "Cantidad"), ("carpetas", "Carpetas"))  # etiquetas en Estadísticas
+# Orden de las etiquetas en Estadísticas; el primero es el de por defecto.
+ORDERS = (("carpetas", "Carpetas"), ("cantidad", "Cantidad"), ("recientes", "Más reciente"))
 MAIL_ORDERS = (("recientes", "Más recientes"), ("antiguos", "Más antiguos"),
                ("remitente", "Remitente"), ("asunto", "Asunto"))  # correos en la lista de una etiqueta
 MAX_BODY = 16384  # holgado para mover hasta MAX_MOVE correos de una vez
@@ -170,6 +171,57 @@ def sort_mails(msgs: list, order: str) -> None:
         msgs.sort(key=lambda m: _REPLY_PREFIX.sub("", m.subject or "").strip().casefold())
 
 
+ACCOUNT_ORDER_KEY = "panel.account_order"  # en la tabla meta de data/roost.db: "id1,id2,..."
+
+
+def order_accounts(s: Settings) -> Settings:
+    """Pone s.accounts en el orden que eligió la persona en «Cuentas» (las que no estén en ese
+    orden, al final y en el de config/roost.toml). Solo para el panel: no toca la configuración."""
+    if len(s.accounts) < 2 or not s.db_path.exists():
+        return s
+    db = dbm.connect(s.db_path)
+    try:
+        saved = (dbm.get_meta(db, ACCOUNT_ORDER_KEY) or "").split(",")
+    finally:
+        db.close()
+    rank = {aid: i for i, aid in enumerate(x for x in saved if x)}
+    s.accounts = sorted(s.accounts, key=lambda a: rank.get(a.id, len(rank)))  # sorted es estable
+    return s
+
+
+def move_account(s: Settings, account_id: str, step: int) -> bool:
+    """Sube (step=-1) o baja (+1) una cuenta en el orden del panel y lo guarda. False si no se movió."""
+    ids = [a.id for a in s.accounts]  # ya ordenadas por order_accounts
+    if account_id not in ids:
+        return False
+    i = ids.index(account_id)
+    j = i + step
+    if not 0 <= j < len(ids):
+        return False
+    ids[i], ids[j] = ids[j], ids[i]
+    db = dbm.connect(s.db_path)
+    try:
+        dbm.set_meta(db, ACCOUNT_ORDER_KEY, ",".join(ids))
+        db.commit()
+    finally:
+        db.close()
+    return True
+
+
+def filter_bar(action: str, hidden: dict, groups) -> str:
+    """Filtros en una sola fila de desplegables, para el móvil (en escritorio se ven las píldoras).
+    `groups`: [(nombre, título, [(valor, texto)], valor actual)]. Al cambiar uno, app.js envía el
+    formulario (GET); sin JavaScript hay un botón «Aplicar»."""
+    fields = "".join(f"<input type='hidden' name='{e(k)}' value='{e(v)}'>" for k, v in hidden.items() if v)
+    for name, title, options, current in groups:
+        opts = "".join(f"<option value='{e(v)}'{' selected' if v == current else ''}>{e(t)}</option>"
+                       for v, t in options)
+        fields += (f"<label><span class='lbl'>{e(title)}</span><span class='glass-select'>"
+                   f"<select name='{e(name)}' aria-label='{e(title)}'>{opts}</select></span></label>")
+    return (f"<form class='filterbar n{len(groups)}' method='get' action='{e(action)}'>{fields}"
+            f"<noscript><button>Aplicar</button></noscript></form>")
+
+
 def _label_href(account: str, label: str, period: str) -> str:
     return "/label?" + urlencode({"account": account, "label": label, "period": period})
 
@@ -179,14 +231,25 @@ def _pinned_first(by_label, pinned: str):
     return [r for r in by_label if r[0] == pinned] + [r for r in by_label if r[0] != pinned]
 
 
-def label_table(account: str, by_label, period: str, pinned: str = "") -> str:
-    """Etiquetas por cantidad (de más a menos), con «Por revisar» arriba."""
-    rows = _pinned_first(by_label, pinned)
+def label_table(account: str, by_label, period: str, pinned: str = "", latest: dict | None = None,
+                when=None) -> str:
+    """Etiquetas en el orden de `by_label` (por cantidad, de más a menos), con «Por revisar» arriba.
+    Con `latest` ({etiqueta: fecha ISO}) se ordenan por su último correo, el más reciente primero, y
+    se enseña esa fecha formateada con `when`."""
+    rows = list(by_label)
+    if latest is not None:
+        rows.sort(key=lambda r: latest.get(r[0], ""), reverse=True)
+    rows = _pinned_first(rows, pinned)
     top = max(n for _, n in rows)
     pin = " class='pin'"  # fuera del f-string: Python 3.11 no admite las mismas comillas dentro de {…}
+
+    def date(lab):
+        iso = (latest or {}).get(lab)
+        return f" <small class='when'>{e(when(iso))}</small>" if iso and when else ""
+
     return "<table>" + "".join(
         f"<tr{pin if lab == pinned else ''}><td><a href='{e(_label_href(account, lab, period))}'>"
-        f"{e(lab)}</a></td><td class='num'>{n}</td>"
+        f"{e(lab)}</a>{date(lab)}</td><td class='num'>{n}</td>"
         f"<td class='bar'><meter min='0' max='{top}' value='{n}'></meter></td></tr>"
         for lab, n in rows) + "</table>"
 
@@ -253,7 +316,7 @@ class App:
         return n
 
     def context(self):
-        s: Settings = self.load_settings()
+        s: Settings = order_accounts(self.load_settings())
         vault = Vault(s.config_dir)
         return s, vault, Sessions(vault.session_secret(), s.web_session_hours)
 
@@ -410,6 +473,14 @@ def make_handler(app: App):
                 if not sess.check_csrf(nonce, f.get("csrf")):
                     return self.send(403, "CSRF", "text/plain; charset=utf-8")
                 return self.review_post(s, vault, f)
+            if path == "/accounts/order":
+                # Solo el orden en que el panel enseña las cuentas: no toca credenciales, así que basta el CSRF.
+                if not nonce:
+                    return self.redirect("/login")
+                if not sess.check_csrf(nonce, f.get("csrf")):
+                    return self.send(403, "CSRF", "text/plain; charset=utf-8")
+                move_account(s, f.get("account", ""), -1 if f.get("dir") == "up" else 1)
+                return self.redirect("/accounts")
             if path == "/move":
                 if not nonce:
                     return self.redirect("/login")
@@ -515,7 +586,7 @@ def make_handler(app: App):
                 msg = done
                 err = " ".join(x for x in (warn, "La conexión con Gmail ha fallado: revisa la contraseña de "
                                            "aplicación y que IMAP esté activado en Gmail.") if x)
-            return self.send(200, self.accounts_page(app.load_settings(), vault, csrf, msg=msg, err=err,
+            return self.send(200, self.accounts_page(order_accounts(app.load_settings()), vault, csrf, msg=msg, err=err,
                                                      where=action))
 
         # ----- páginas -----
@@ -591,8 +662,14 @@ def make_handler(app: App):
                 if not c.by_label:
                     blocks.append(f"<div class='card'>{head}<p>Sin correos etiquetados en este periodo.</p></div>")
                     continue
-                render = label_tree if order == "carpetas" else label_table
-                blocks.append(f"<div class='card'>{head}{render(c.account, c.by_label, period, s.fallback_label)}</div>")
+                if order == "carpetas":
+                    inner = label_tree(c.account, c.by_label, period, s.fallback_label)
+                elif order == "recientes":
+                    inner = label_table(c.account, c.by_label, period, s.fallback_label, c.latest,
+                                        lambda iso: datetime.fromisoformat(iso).astimezone(s.tz).strftime("%d/%m %H:%M"))
+                else:
+                    inner = label_table(c.account, c.by_label, period, s.fallback_label)
+                blocks.append(f"<div class='card'>{head}{inner}</div>")
             # Actividad propia de Roost (data/roost.db): lo que ha etiquetado o etiquetaría.
             cols = [a.id for a in shown]
             series = "".join(
@@ -617,7 +694,11 @@ def make_handler(app: App):
                     else "<span class='mode sim' title='Roost no cambia nada en Gmail'>Modo simulación</span>")
             body = (f"<div class='title'><h1>Estadísticas</h1>{mode}</div><div class='filters'><div class='pills'>{pills}</div>"
                     f"<div class='pills'>{accp}</div><div class='pills'>{orderp}</div></div>"
-                    f"{retry}{fetched}<div class='tiles'>{tiles}</div>"
+                    + filter_bar("/", {}, [
+                        ("period", "Periodo", stats.PERIODS, period),
+                        ("account", "Cuenta", [("", "Todas")] + [(a, a) for a in accounts], account),
+                        ("orden", "Orden", ORDERS, order)])
+                    + f"{retry}{fetched}<div class='tiles'>{tiles}</div>"
                     f"<div class='grid'>{''.join(blocks) or '<p>No hay cuentas configuradas.</p>'}</div>"
                     f"{roost_card}")
             datos = {
@@ -777,7 +858,9 @@ def make_handler(app: App):
                                  for m in msgs]}
             return (f"<h1>{e(label)}</h1><div class='filters'><div class='pills'>{pills}</div>"
                     f"<div class='pills'>{orderp}</div></div>"
-                    f"<p class='note'>{e(acc.id)} · {e(dict(stats.PERIODS)[period])} · "
+                    + filter_bar("/label", {"account": acc.id, "label": label}, [
+                        ("period", "Periodo", stats.PERIODS, period), ("orden", "Orden", MAIL_ORDERS, order)])
+                    + f"<p class='note'>{e(acc.id)} ·{e(dict(stats.PERIODS)[period])} · "
                     f"mostrando {len(msgs)} de {total} (leído ahora de Gmail, no se guarda)</p>"
                     + (self.review_list(msgs, choices, review_card) if review else
                        f"<div class='card'>{bulk}<div class='scroll'><table class='stack subjects'><tr>{head_pick}<th>Fecha</th>"
@@ -862,11 +945,24 @@ def make_handler(app: App):
                                 f"<input id='{prefix}-panel' type='password' name='panel_password' "
                                 f"autocomplete='current-password' required>"))
 
+            def arrows(i, a):
+                """Subir/bajar la cuenta en el orden del panel (Estadísticas la enseña en este orden)."""
+                def btn(d, sym, text, off):
+                    return ("<button disabled aria-hidden='true' tabindex='-1'>" + sym + "</button>" if off else
+                            f"<form method='post' action='/accounts/order' data-cargando='Guardando el orden…'>"
+                            f"<input type='hidden' name='csrf' value='{e(csrf)}'>"
+                            f"<input type='hidden' name='account' value='{e(a.id)}'>"
+                            f"<input type='hidden' name='dir' value='{d}'>"
+                            f"<button aria-label='{e(text)} {e(a.id)}' title='{e(text)}'>{sym}</button></form>")
+                return (f"<td class='order'>{btn('up', '↑', 'Subir', i == 0)}"
+                        f"{btn('down', '↓', 'Bajar', i == len(s.accounts) - 1)}</td>")
+
             rows = "".join(
-                f"<tr><td>{e(a.id)}</td><td>{e(a.email)}</td><td>"
+                f"<tr>{arrows(i, a) if len(s.accounts) > 1 else ''}<td>{e(a.id)}</td><td>{e(a.email)}</td><td>"
                 + ("<span class='badge yes'>sí</span>" if vault.get(Vault.app_password_key(a.id))
                    else "<span class='badge no'>NO</span>") + "</td></tr>"
-                for a in s.accounts)
+                for i, a in enumerate(s.accounts))
+            order_th = "<th>Orden</th>" if len(s.accounts) > 1 else ""
             options = "".join(f"<option value='{e(a.id)}'>{e(a.id)} · {e(a.email)}</option>" for a in s.accounts)
             add = form("add", "Añadir cuenta",
                        field("add-id", "Id (minúsculas, números, - y _)",
@@ -884,8 +980,11 @@ def make_handler(app: App):
                 "<a href='https://myaccount.google.com/apppasswords' rel='noreferrer'>myaccount.google.com/apppasswords</a> "
                 "(necesita la verificación en dos pasos) y activa IMAP en Gmail. Se guarda cifrada. "
                 "Hazlo conectado por Tailscale: por la LAN sin Tailscale viaja sin cifrar.</p>"
+                + ("<p class='note'>Con ↑ y ↓ eliges en qué orden salen las cuentas en Estadísticas.</p>"
+                   if len(s.accounts) > 1 else "")
+                +
                 "<div class='card'><div class='scroll'><table class='striped'>"
-                "<thead><tr><th>Id</th><th>Correo</th><th>Contraseña</th></tr></thead>"
+                f"<thead><tr>{order_th}<th>Id</th><th>Correo</th><th>Contraseña</th></tr></thead>"
                 f"<tbody>{rows}</tbody></table></div></div>"
                 f"<div class='grid two'>{add}{change}</div>"
                 "<p class='note'>Las cuentas nuevas empiezan sin reglas: aprende las suyas con "
