@@ -281,6 +281,7 @@ def test_accounts_change_password(env, toml):
         "csrf": _accounts_form(c), "action": "password", "account": "uno",
         "app_password": "qrstuvwxyzabcdef", "panel_password": PASSWORD})
     assert r.status == 200 and "Contraseña de uno cambiada" in body
+    assert "<span class='badge yes'>sí</span>" in body
     assert v.app_password("uno") == "qrstuvwxyzabcdef"
 
 
@@ -370,3 +371,19 @@ def test_live_criteria():
     assert live._criteria("30d", start, "has:userlabels") == ("SINCE", "01-Dec-2026", "X-GM-RAW", '"has:userlabels"')
     assert live._criteria("all", None) == ("ALL",)
     assert live._criteria("all", None, "has:userlabels") == ("X-GM-RAW", '"has:userlabels"')
+
+
+def test_accounts_message_below_its_form(env, toml):
+    c, *_ = env
+    c.login()
+    _, body = c.req("POST", "/accounts", {
+        "csrf": _accounts_form(c), "action": "password", "account": "uno",
+        "app_password": "qrstuvwxyzabcdef", "panel_password": "mala"})
+    add, change = body.index("<h2>Añadir cuenta</h2>"), body.index("<h2>Cambiar contraseña de aplicación</h2>")
+    assert body.index("Contraseña del panel incorrecta") > change > add
+    _, body = c.req("POST", "/accounts", {
+        "csrf": _accounts_form(c), "action": "add", "account": "dos", "email": "dos@example.test",
+        "app_password": "abcdefghijklmnop", "panel_password": PASSWORD})
+    add, change = body.index("<h2>Añadir cuenta</h2>"), body.index("<h2>Cambiar contraseña de aplicación</h2>")
+    assert add < body.index("Cuenta dos añadida") < change
+    assert "<span class='badge no'>NO</span>" in body  # "uno" no tiene contraseña en el entorno de prueba

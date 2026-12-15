@@ -179,14 +179,16 @@ def make_handler(app: App):
         def accounts_post(self, s: Settings, vault, f: dict, csrf: str):
             """Alta de cuenta o cambio de contraseña. Exige de nuevo la contraseña del panel."""
             ip = self.client_address[0]
+            action = f.get("action")
             if app.throttle.blocked(ip):
-                return self.send(429, self.accounts_page(s, vault, csrf, err="Demasiados intentos. Espera unos minutos."))
+                return self.send(429, self.accounts_page(s, vault, csrf, err="Demasiados intentos. Espera unos minutos.",
+                                                         where=action))
             if not verify_password(f.get("panel_password", ""), vault.get("web.password_hash")):
                 app.throttle.fail(ip)
                 log.warning("Contraseña del panel incorrecta al gestionar cuentas desde %s", ip)
-                return self.send(401, self.accounts_page(s, vault, csrf, err="Contraseña del panel incorrecta."))
+                return self.send(401, self.accounts_page(s, vault, csrf, err="Contraseña del panel incorrecta.",
+                                                         where=action))
             app.throttle.reset(ip)
-            action = f.get("action")
             account_id = f.get("account", "").strip()
             try:
                 pw, warn = normalize_app_password(f.get("app_password", ""))
@@ -202,7 +204,7 @@ def make_handler(app: App):
                     raise AccountError("Acción no válida")
                 set_app_password(vault, acc.id, pw)
             except (AccountError, ConfigError) as ex:
-                return self.send(400, self.accounts_page(s, vault, csrf, err=str(ex)))
+                return self.send(400, self.accounts_page(s, vault, csrf, err=str(ex), where=action))
             log.info("Cuenta %s: %s desde el panel", acc.id, "alta" if action == "add" else "contraseña cambiada")
             try:
                 with app.opener_factory(vault)(acc) as g:
@@ -213,7 +215,8 @@ def make_handler(app: App):
                 msg = done
                 err = " ".join(x for x in (warn, "La conexión con Gmail ha fallado: revisa la contraseña de "
                                            "aplicación y que IMAP esté activado en Gmail.") if x)
-            return self.send(200, self.accounts_page(app.load_settings(), vault, csrf, msg=msg, err=err))
+            return self.send(200, self.accounts_page(app.load_settings(), vault, csrf, msg=msg, err=err,
+                                                     where=action))
 
         # ----- páginas -----
         def login_page(self, vault, error=""):
@@ -355,39 +358,57 @@ def make_handler(app: App):
                              f"<th>Etiqueta</th></tr>{rows}</table></div></div>")
             return page("Reglas", "".join(parts), csrf)
 
-        def accounts_page(self, s: Settings, vault, csrf, msg="", err=""):
-            pw_field = ("<label>Contraseña del panel<input type='password' name='panel_password' "
-                        "autocomplete='current-password' required></label>")
-            hidden = f"<input type='hidden' name='csrf' value='{e(csrf)}'>"
-            app_pw = ("<label>Contraseña de aplicación (16 letras)<input type='password' name='app_password' "
-                      "autocomplete='off' required></label>")
+        def accounts_page(self, s: Settings, vault, csrf, msg="", err="", where=None):
+            """`where`: formulario que se envió ("add" o "password"); su mensaje va debajo de él."""
+            def field(fid, text, control):
+                return f"<div class='field'><label for='{fid}'>{e(text)}</label>{control}</div>"
+
+            def notice(form):
+                if where != form:
+                    return ""
+                return ((f"<p class='msg ok'>{e(msg)}</p>" if msg else "")
+                        + (f"<p class='msg error'>{e(err)}</p>" if err else ""))
+
+            def form(name, title, fields, button):
+                return (f"<div class='card'><h2>{e(title)}</h2><form class='form' method='post' action='/accounts'>"
+                        f"<input type='hidden' name='csrf' value='{e(csrf)}'>"
+                        f"<input type='hidden' name='action' value='{name}'>{fields}"
+                        f"<button>{e(button)}</button></form>{notice(name)}</div>")
+
+            def secrets(prefix):
+                return (field(f"{prefix}-app", "Contraseña de aplicación (16 letras)",
+                              f"<input id='{prefix}-app' type='password' name='app_password' autocomplete='off' required>")
+                        + field(f"{prefix}-panel", "Contraseña del panel",
+                                f"<input id='{prefix}-panel' type='password' name='panel_password' "
+                                f"autocomplete='current-password' required>"))
+
             rows = "".join(
-                f"<tr><td>{e(a.id)}</td><td>{e(a.email)}</td>"
-                f"<td>{'sí' if vault.get(Vault.app_password_key(a.id)) else '<b class=error>NO</b>'}</td></tr>"
+                f"<tr><td>{e(a.id)}</td><td>{e(a.email)}</td><td>"
+                + ("<span class='badge yes'>sí</span>" if vault.get(Vault.app_password_key(a.id))
+                   else "<span class='badge no'>NO</span>") + "</td></tr>"
                 for a in s.accounts)
             options = "".join(f"<option value='{e(a.id)}'>{e(a.id)} · {e(a.email)}</option>" for a in s.accounts)
+            add = form("add", "Añadir cuenta",
+                       field("add-id", "Id (minúsculas, números, - y _)",
+                             "<input id='add-id' name='account' pattern='[a-z0-9][a-z0-9_\\-]{0,31}' required>")
+                       + field("add-email", "Correo de Gmail",
+                               "<input id='add-email' type='email' name='email' required>")
+                       + secrets("add"), "Añadir y probar conexión")
+            change = form("password", "Cambiar contraseña de aplicación",
+                          field("pw-account", "Cuenta", f"<select id='pw-account' name='account'>{options}</select>")
+                          + secrets("pw"), "Guardar y probar conexión") if s.accounts else ""
+            loose = "" if where in ("add", "password") else notice(where)
             body = (
-                "<h1>Cuentas</h1>"
-                + (f"<p class='ok'>{e(msg)}</p>" if msg else "") + (f"<p class='error'>{e(err)}</p>" if err else "")
+                "<h1>Cuentas</h1>" + loose
                 + "<p class='note'>Crea la contraseña de aplicación en "
                 "<a href='https://myaccount.google.com/apppasswords' rel='noreferrer'>myaccount.google.com/apppasswords</a> "
                 "(necesita la verificación en dos pasos) y activa IMAP en Gmail. Se guarda cifrada. "
                 "Hazlo conectado por Tailscale: por la LAN sin Tailscale viaja sin cifrar.</p>"
-                f"<div class='card'><div class='scroll'><table><tr><th>Id</th><th>Correo</th><th>Contraseña</th></tr>"
-                f"{rows}</table></div></div>"
-                "<div class='grid'>"
-                "<div class='card'><h2>Añadir cuenta</h2><form class='form' method='post' action='/accounts'>"
-                f"{hidden}<input type='hidden' name='action' value='add'>"
-                "<label>Id (minúsculas, números, - y _)<input name='account' pattern='[a-z0-9][a-z0-9_\\-]{0,31}' "
-                "required></label>"
-                "<label>Correo de Gmail<input type='email' name='email' required></label>"
-                f"{app_pw}{pw_field}<button>Añadir y probar conexión</button></form></div>"
-                + (("<div class='card'><h2>Cambiar contraseña de aplicación</h2>"
-                    "<form class='form' method='post' action='/accounts'>"
-                    f"{hidden}<input type='hidden' name='action' value='password'>"
-                    f"<label>Cuenta<select name='account'>{options}</select></label>"
-                    f"{app_pw}{pw_field}<button>Guardar y probar conexión</button></form></div>") if s.accounts else "")
-                + "</div><p class='note'>Las cuentas nuevas empiezan sin reglas: aprende las suyas con "
+                "<div class='card'><div class='scroll'><table class='striped'>"
+                "<thead><tr><th>Id</th><th>Correo</th><th>Contraseña</th></tr></thead>"
+                f"<tbody>{rows}</tbody></table></div></div>"
+                f"<div class='grid two'>{add}{change}</div>"
+                "<p class='note'>Las cuentas nuevas empiezan sin reglas: aprende las suyas con "
                 "<code>roost learn --apply</code> antes de usar el modo <code>apply</code>.</p>")
             return page("Cuentas", body, csrf)
 
