@@ -215,7 +215,7 @@ a.back:hover{color:var(--txt);background:rgba(255,255,255,.07)}
 .avatar{flex:none;width:40px;height:40px;border-radius:50%;display:grid;place-items:center;font-weight:900;font-size:1.05rem;color:#fff;
   background:linear-gradient(145deg,rgba(47,123,255,.9),rgba(139,92,246,.75));box-shadow:inset 0 1px 0 rgba(255,255,255,.35),0 4px 14px rgba(47,123,255,.35)}
 .ri-who{flex:1;min-width:0;display:flex;flex-direction:column}
-.ri-from,.ri-addr{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ri-from,.ri-addr{overflow-wrap:anywhere;word-break:break-word}
 .ri-from{font-weight:800}
 .ri-addr{font-size:.78rem;color:var(--dim)}
 .ri-date{flex:none;align-self:flex-start;font-size:.72rem;font-weight:700;color:var(--mut);background:rgba(255,255,255,.07);border:1px solid var(--glass-line);border-radius:999px;padding:3px 9px;font-variant-numeric:tabular-nums}
@@ -263,7 +263,7 @@ form.review .switch{grid-column:1/-1}
   background:radial-gradient(100% 100% at 30% 0,rgba(255,255,255,.3),transparent 55%),linear-gradient(145deg,var(--acc-a),var(--acc-b));
   border:1px solid rgba(255,255,255,.24);box-shadow:inset 0 1px 0 rgba(255,255,255,.35),0 6px 16px rgba(37,99,235,.35)}
 .ri-who{flex:1;min-width:0;display:flex;flex-direction:column}
-.ri-from,.ri-addr{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ri-from,.ri-addr{overflow-wrap:anywhere;word-break:break-word}
 .ri-from{font-weight:800}
 .ri-addr{font-size:.78rem;color:var(--dim)}
 .ri-date{flex:none;align-self:flex-start;font-size:.72rem;font-weight:700;color:var(--mut);background:rgba(255,255,255,.07);border:1px solid var(--rim);border-radius:999px;padding:3px 10px;font-variant-numeric:tabular-nums}
