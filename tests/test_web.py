@@ -456,7 +456,7 @@ def test_page_responds_without_waiting_for_gmail(env):
         assert time.monotonic() - t0 < 1 and r.status == 200 and r.getheader("Content-Length")
         assert state["opens"] == 0  # la página no ha consultado Gmail
         assert "<nav>" in body and "class='loader'" in body and "Consultando Gmail…" in body
-        assert f"data-api='{api}'" in body and "<script src='/app.js'></script>" in body
+        assert f"data-api='{api}'" in body and re.search(r"<script src='/app\.js\?v=[0-9a-f]{12}'></script>", body)
         assert body.index("<nav>") < body.index("class='loader'") < body.index("id='contenido'")
         _balanced(body)
     gate.set()
@@ -522,7 +522,8 @@ def test_csp_allows_only_own_script(env):
     r, body = c.req("GET", "/?period=7d")
     csp = r.getheader("Content-Security-Policy")
     assert "script-src 'self'" in csp and "connect-src 'self'" in csp and "unsafe-inline" not in csp
-    assert re.findall(r"<script[^>]*>", body) == ["<script src='/app.js'>"]  # nada en línea
+    [tag] = re.findall(r"<script[^>]*>", body)  # nada en línea: solo el fichero propio
+    assert re.fullmatch(r"<script src='/app\.js\?v=[0-9a-f]{12}'>", tag)
 
 
 def test_loader_on_data_pages_not_on_others(env):
@@ -852,3 +853,87 @@ def test_glass_styles_have_fallbacks():
     css = resources.files("roost.web").joinpath("style.css").read_text()
     assert "-webkit-backdrop-filter" in css and "@supports not" in css
     assert "prefers-reduced-transparency" in css
+
+
+# ----- Liquid Glass -----
+
+def test_assets_versioned_so_updates_never_mix_old_css(env):
+    """El HTML enlaza style.css y app.js con la huella de su contenido: tras actualizar, el
+    navegador no puede usar la hoja vieja de su caché con el HTML nuevo."""
+    import hashlib
+    from importlib import resources
+    c, *_ = env
+    _, body = c.req("GET", "/login")
+    css = resources.files("roost.web").joinpath("style.css").read_bytes()
+    href = f"/style.css?v={hashlib.sha256(css).hexdigest()[:12]}"
+    assert f"<link rel='stylesheet' href='{href}'>" in body
+    r, _ = c.req("GET", href)
+    assert r.status == 200 and "immutable" in r.getheader("Cache-Control")
+    r, _ = c.req("GET", "/style.css?v=vieja")
+    assert r.status == 200 and r.getheader("Cache-Control") == "max-age=3600"
+
+
+def test_no_inline_styles_or_scripts_on_any_page(env, toml):
+    c, *_ = env
+    _, body = c.req("GET", "/login")
+    pages = [body]
+    c.login()
+    for path in ("/?period=7d", "/rules", "/accounts",
+                 "/label?" + urlencode({"account": "uno", "label": "Compras"})):
+        pages.append(c.view(path)[1])
+    from html.parser import HTMLParser
+
+    class Attrs(HTMLParser):
+        found = []
+
+        def handle_starttag(self, tag, attrs):
+            names = dict(attrs)
+            assert tag != "style" and "style" not in names, tag
+            assert not any(n.startswith("on") for n in names), (tag, names)  # ni onclick= ni similares
+            if tag == "script":
+                assert names.get("src", "").startswith("/app.js?v="), names
+            self.found.append(tag)
+
+    for body in pages:
+        Attrs().feed(body)
+
+
+def _css_vars():
+    from importlib import resources
+    css = resources.files("roost.web").joinpath("style.css").read_text()
+    root = css[css.index(":root{"):css.index("}", css.index(":root{"))]
+    return css, dict(re.findall(r"--([\w-]+):(#[0-9A-Fa-f]{6})", root))
+
+
+def _contrast(a, b):
+    def lum(c):
+        f = lambda x: x / 255 / 12.92 if x / 255 <= 0.04045 else ((x / 255 + 0.055) / 1.055) ** 2.4  # noqa: E731
+        r, g, bl = map(f, c)
+        return 0.2126 * r + 0.7152 * g + 0.0722 * bl
+    hi, lo = sorted((lum(a), lum(b)), reverse=True)
+    return (hi + 0.05) / (lo + 0.05)
+
+
+def test_text_contrast_wcag_aa_on_lightest_glass():
+    """Texto sobre el cristal más claro posible (encima de la luz azul de fondo y con el brillo
+    de arriba) y blanco sobre los degradados de botones y pestañas: al menos 4,5:1."""
+    css, v = _css_vars()
+    rgb = lambda h: tuple(int(h[i:i + 2], 16) for i in (1, 3, 5))  # noqa: E731
+    over = lambda top, a, base: tuple(b + a * (t - b) for t, b in zip(top, base))  # noqa: E731
+    assert "rgba(37,99,235,.38)" in css and "--glass:rgba(22,29,46,.55)" in css  # lo que se supone abajo
+    glass = over((22, 29, 46), 0.55, over((37, 99, 235), 0.38, rgb(v["bg"])))
+    lightest = over((255, 255, 255), 0.11, glass)
+    for name in ("txt", "mut", "dim", "acc", "ok", "warn", "err"):
+        assert _contrast(rgb(v[name]), lightest) >= 4.5, name
+    for name in ("acc-a", "acc-b"):  # con el brillo del botón (0,14) donde va el texto
+        assert _contrast((255, 255, 255), over((255, 255, 255), 0.14, rgb(v[name]))) >= 4.5, name
+
+
+def test_reduced_transparency_and_motion():
+    css, _ = _css_vars()
+    rt = css[css.index("@media(prefers-reduced-transparency:reduce)"):]
+    assert "body::before{display:none}" in rt and "backdrop-filter:none" in rt
+    rm = css[css.index("@media(prefers-reduced-motion:reduce){\n  body::before"):]
+    assert "animation:none!important" in rm and "transition:none!important" in rm
+    assert "backdrop-filter:var(--blur)" in css and "-webkit-backdrop-filter:var(--blur)" in css
+    assert "@supports not" in css

@@ -5,6 +5,7 @@ Formato basado en [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/). V
 ## [Sin publicar]
 
 ### Cambiado
+- Diseño Liquid Glass en todo el panel (cabecera, menú, *Estadísticas*, *Por revisar*, *Reglas*, *Cuentas* y acceso): superficies de cristal translúcido con `backdrop-filter`, borde de 1 px con brillo, sombras suaves y esquinas amplias sobre un fondo con luces difusas. Botones, desplegables, interruptores y pestañas de periodo y de cuenta comparten el mismo estilo. Texto con contraste WCAG AA sobre el cristal (comprobado en las pruebas). Con *reducir transparencia* usa fondos sólidos y con *reducir movimiento* no hay animaciones. Sin estilos ni scripts en línea.
 - Nuevo diseño del panel: cabecera fija con la sección actual resaltada, filtros agrupados (*Periodo*, *Cuenta*) que se desplazan en horizontal en el móvil, cifra total destacada, barras con degradado y página de acceso con el logo. En el móvil, la lista de asuntos y las reglas se muestran como fichas en lugar de tablas anchas. *Reglas* distingue con distintivos las manuales de las aprendidas y muestra cuántas hay de cada tipo. Mismas rutas y misma lógica.
 - El panel adopta el estilo visual de las otras apps de la casa (Kalorika y JDM): tema oscuro casi negro con superficies de borde fino, títulos y cifras en negrita itálica, cabeceras de sección en versalitas con barrita de acento, filtros y menú como selector segmentado (chips desplazables en el móvil) y botones en píldora. Solo cambia la hoja de estilos y el color del tema; mismo HTML, rutas y lógica.
 
@@ -18,6 +19,7 @@ Formato basado en [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/). V
 - Página de «No encontrado» con enlace a *Estadísticas*.
 
 ### Corregido
+- Tras actualizar, el navegador podía seguir usando durante una hora el `style.css` o el `app.js` anteriores, y los controles nuevos se veían sin estilo. Ahora se enlazan con la huella de su contenido (`?v=…`).
 - Alertas: si una cuenta falla (sin contraseña, sin red…), se registra el error y se siguen revisando las demás. Antes se dejaban de revisar las cuentas que iban detrás.
 
 ## [0.2.0] - 2026-12-15

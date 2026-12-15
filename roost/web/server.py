@@ -6,6 +6,7 @@ Tailscale, nunca para Internet: ver docs/seguridad.md.
 
 from __future__ import annotations
 
+import hashlib
 import html
 import json
 import logging
@@ -60,6 +61,16 @@ STATIC = {
     "/icon-maskable-512.png": ("icons/icon-maskable-512.png", "image/png"),
 }
 
+
+
+def _asset_version(name: str) -> str:
+    """Huella del contenido: la URL cambia con cada versión del fichero, así el navegador nunca
+    combina el HTML nuevo con un style.css o app.js viejos de su caché."""
+    return hashlib.sha256(resources.files("roost.web").joinpath(name).read_bytes()).hexdigest()[:12]
+
+
+ASSETS = {name: f"/{name}?v={_asset_version(name)}" for name in ("style.css", "app.js")}
+
 MANIFEST = json.dumps({
     "name": "Roost", "short_name": "Roost", "start_url": "/", "display": "standalone",
     "background_color": "#06080D", "theme_color": "#06080D",
@@ -103,7 +114,7 @@ def page_open(title: str, csrf: str | None = None, active: str = "") -> str:
                f"<button>Salir</button></form></nav>")
     return (f"<!DOCTYPE html><html lang='es'><head><meta charset='utf-8'>"
             f"<meta name='viewport' content='width=device-width,initial-scale=1'>"
-            f"<title>{e(title)} · Roost</title><link rel='stylesheet' href='/style.css'>{HEAD_ICONS}</head>"
+            f"<title>{e(title)} · Roost</title><link rel='stylesheet' href='{ASSETS['style.css']}'>{HEAD_ICONS}</head>"
             f"<body><div class='wrap'><header><a class='brand' href='/'>"
             f"<img class='logo' src='/logo.png' alt='' width='34' height='34'><b>Roost</b></a>{nav}</header>")
 
@@ -163,7 +174,7 @@ def make_handler(app: App):
             tiempo, app.js lo pone por su cuenta."""
             wait_s = f"{app.deadline + 5:g}"
             body = (f"{before}{LOADER}<main id='contenido' data-api='{e(api)}' data-timeout='{wait_s}'></main>"
-                    f"{NOSCRIPT}<script src='/app.js'></script>")
+                    f"{NOSCRIPT}<script src='{ASSETS['app.js']}'></script>")
             self.send(200, page(title, body, csrf, active))
 
         def api(self, render) -> None:
@@ -215,7 +226,10 @@ def make_handler(app: App):
             if url.path in STATIC:
                 name, ctype = STATIC[url.path]
                 data = resources.files("roost.web").joinpath(name).read_bytes()
-                return self.send(200, data, ctype, headers={"Cache-Control": "max-age=3600"})
+                # Con la huella correcta (?v=) el fichero no cambia nunca: caché larga. Sin ella, 1 hora.
+                versioned = url.path.lstrip("/") in ASSETS and url.query == ASSETS[url.path.lstrip("/")].split("?", 1)[1]
+                cache = "max-age=31536000, immutable" if versioned else "max-age=3600"
+                return self.send(200, data, ctype, headers={"Cache-Control": cache})
             if url.path == "/manifest.webmanifest":
                 return self.send(200, MANIFEST, "application/manifest+json",
                                  headers={"Cache-Control": "max-age=3600"})
