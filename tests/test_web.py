@@ -742,7 +742,11 @@ def test_review_list_offers_label_choice_per_email(review):
     assert body.count("<form class='review' method='post' action='/review'>") == 2
     assert "<option value='Compras'>Compras</option>" in body
     assert "<option value='Por revisar'>" not in body  # no se ofrece la propia «Por revisar»
-    assert "name='regla' value='1'" in body and "<th>Clasificar</th>" in body
+    assert "name='regla' value='1'" in body
+    # estilo cristal: una tarjeta por correo, con el remitente escapado y su inicial
+    assert body.count("<article class='glass review-item'") == 2 and "class='glass-zone'" in body
+    assert "<span class='avatar' aria-hidden='true'>N</span>" in body
+    assert "<label class='switch'>" in body and "<button class='glass-btn'>Clasificar</button>" in body
     # en otras etiquetas no hay formulario
     _, body = c.view("/label?" + urlencode({"account": "uno", "label": "Compras", "period": "7d"}))
     assert "action='/review'" not in body
@@ -827,3 +831,24 @@ def test_review_refreshes_cached_stats(review):
     c.req("POST", "/review", _review_form(c, g))
     c.view("/?period=7d")
     assert state["opens"] > opens + 1  # clasificar abrió Gmail y las estadísticas volvieron a leerlo
+
+
+def test_review_list_empty_and_escaped(review):
+    c, state, g = review
+    g.messages["7"].sender_display = "<b>Tienda</b>"
+    g.messages["7"].subject = "<script>x</script>"
+    _, body = c.view("/label?" + urlencode({"account": "uno", "label": "Por revisar", "period": "7d"}))
+    _balanced(body)
+    assert "&lt;b&gt;Tienda&lt;/b&gt;" in body and "<b>Tienda</b>" not in body
+    assert "&lt;script&gt;x&lt;/script&gt;" in body
+    for uid in ("7", "8"):
+        g.messages[uid].labels.remove("Por revisar")
+    _, body = c.view("/label?" + urlencode({"account": "uno", "label": "Por revisar", "period": "7d"}))
+    assert "Nada por revisar" in body and "action='/review'" not in body
+
+
+def test_glass_styles_have_fallbacks():
+    from importlib import resources
+    css = resources.files("roost.web").joinpath("style.css").read_text()
+    assert "-webkit-backdrop-filter" in css and "@supports not" in css
+    assert "prefers-reduced-transparency" in css

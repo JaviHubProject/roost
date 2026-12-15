@@ -121,16 +121,64 @@ a.button{display:inline-flex;align-items:center;justify-content:center;min-heigh
 @keyframes breathe{0%,100%{transform:scale(.94);opacity:.75;filter:drop-shadow(0 0 0 rgba(47,123,255,0))}50%{transform:scale(1.04);opacity:1;filter:drop-shadow(0 0 18px rgba(47,123,255,.55))}}
 @media(prefers-reduced-motion:reduce){.loader,#contenido.listo,.roost-anim{animation:none!important}*{transition:none!important}}
 
-/* «Por revisar»: clasificar cada correo a mano (ver review_post en server.py) */
-td.review{white-space:normal;min-width:260px}
-form.review{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:0}
-form.review select{flex:1 1 160px;min-width:0;background:var(--bg2);color:var(--txt);border:1px solid var(--line2);border-radius:10px;padding:8px 10px}
-form.review select:focus{outline:2px solid var(--acc);outline-offset:-1px;border-color:var(--acc)}
-form.review .rule{display:flex;align-items:center;gap:6px;font-size:.8rem;color:var(--mut);flex:1 1 100%;order:3}
-form.review .rule input{accent-color:var(--acc);width:16px;height:16px;margin:0}
-form.review button{background:var(--acc);color:#fff;border:0;border-radius:999px;padding:8px 16px;cursor:pointer;font-weight:800}
-form.review button:hover{filter:brightness(1.1)}
-.msg + .loader,.msg + .msg{margin-top:12px}
+/* ===== Estilo cristal (glassmorphism) =====
+   Piezas reutilizables para las partes nuevas del panel:
+   .glass-zone  fondo con luz suave de color, para que el cristal tenga algo que difuminar
+   .glass       panel de cristal esmerilado (blur + borde claro + brillo arriba)
+   .glass-select, .switch, .glass-btn  controles a juego
+   Sin backdrop-filter se ve como un panel translúcido; con «menos transparencia» del sistema, opaco. */
+:root{--glass:rgba(255,255,255,.065);--glass-hi:rgba(255,255,255,.11);--glass-line:rgba(255,255,255,.14);
+  --glass-shine:inset 0 1px 0 rgba(255,255,255,.16),inset 0 -1px 0 rgba(255,255,255,.03);
+  --glass-shadow:0 10px 30px rgba(0,0,0,.35),0 2px 8px rgba(0,0,0,.25);--glass-blur:blur(22px) saturate(170%)}
+.glass-zone{position:relative;isolation:isolate;margin:6px -8px 16px;padding:14px 8px}
+.glass-zone::before{content:"";position:absolute;inset:-20px -10px;z-index:-1;pointer-events:none;filter:blur(30px);opacity:.9;
+  background:radial-gradient(420px 260px at 12% 8%,rgba(47,123,255,.42),transparent 70%),
+             radial-gradient(380px 280px at 88% 30%,rgba(139,92,246,.34),transparent 70%),
+             radial-gradient(460px 300px at 40% 95%,rgba(56,189,248,.22),transparent 70%)}
+.glass{background:linear-gradient(160deg,var(--glass-hi),var(--glass));border:1px solid var(--glass-line);border-radius:20px;
+  box-shadow:var(--glass-shine),var(--glass-shadow);-webkit-backdrop-filter:var(--glass-blur);backdrop-filter:var(--glass-blur)}
+.glass-intro,.glass-empty{padding:14px 18px;margin-bottom:14px}
+.glass-intro b,.glass-empty b{display:block;font-weight:900;font-style:italic;font-size:1.02rem;letter-spacing:-.01em}
+.glass-intro p,.glass-empty p{margin:4px 0 0;color:var(--mut);font-size:.9rem}
+.glass-empty{text-align:center;padding:28px 18px}
+.review-list{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,340px),1fr));gap:14px}
+.review-item{padding:16px;display:flex;flex-direction:column;gap:12px;transition:transform .2s ease,border-color .2s ease,box-shadow .2s ease}
+.review-item:hover,.review-item:focus-within{transform:translateY(-2px);border-color:rgba(255,255,255,.22);box-shadow:var(--glass-shine),0 16px 40px rgba(0,0,0,.4),0 0 0 1px rgba(47,123,255,.18)}
+.ri-head{display:flex;align-items:center;gap:12px;min-width:0}
+.avatar{flex:none;width:40px;height:40px;border-radius:50%;display:grid;place-items:center;font-weight:900;font-size:1.05rem;color:#fff;
+  background:linear-gradient(145deg,rgba(47,123,255,.9),rgba(139,92,246,.75));box-shadow:inset 0 1px 0 rgba(255,255,255,.35),0 4px 14px rgba(47,123,255,.35)}
+.ri-who{flex:1;min-width:0;display:flex;flex-direction:column}
+.ri-from,.ri-addr{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ri-from{font-weight:800}
+.ri-addr{font-size:.78rem;color:var(--dim)}
+.ri-date{flex:none;align-self:flex-start;font-size:.72rem;font-weight:700;color:var(--mut);background:rgba(255,255,255,.07);border:1px solid var(--glass-line);border-radius:999px;padding:3px 9px;font-variant-numeric:tabular-nums}
+.ri-subject{margin:0;font-size:.98rem;line-height:1.35;overflow-wrap:anywhere}
+form.review{display:grid;grid-template-columns:1fr auto;gap:10px;align-items:center;margin:0;padding-top:12px;border-top:1px solid rgba(255,255,255,.08)}
+form.review .switch{grid-column:1/-1}
+.glass-select{position:relative;display:block;min-width:0}
+.glass-select select{width:100%;-webkit-appearance:none;appearance:none;background:rgba(255,255,255,.07);color:var(--txt);border:1px solid var(--glass-line);
+  border-radius:999px;padding:10px 38px 10px 16px;font-weight:600;box-shadow:var(--glass-shine);cursor:pointer}
+.glass-select select:focus{outline:2px solid var(--acc);outline-offset:1px}
+.glass-select select option{background:#111622;color:var(--txt)}
+.glass-select::after{content:"";position:absolute;right:16px;top:50%;width:7px;height:7px;margin-top:-6px;border-right:2px solid var(--mut);border-bottom:2px solid var(--mut);transform:rotate(45deg);pointer-events:none}
+.switch{display:flex;align-items:center;gap:10px;font-size:.84rem;color:var(--mut);cursor:pointer;user-select:none;width:max-content;max-width:100%}
+.switch input{position:absolute;opacity:0;width:1px;height:1px}
+.switch .track{flex:none;position:relative;width:40px;height:24px;border-radius:999px;background:rgba(255,255,255,.1);border:1px solid var(--glass-line);box-shadow:inset 0 1px 3px rgba(0,0,0,.35);transition:background .2s ease}
+.switch .track::after{content:"";position:absolute;top:2px;left:2px;width:18px;height:18px;border-radius:50%;background:#fff;box-shadow:0 2px 6px rgba(0,0,0,.4);transition:transform .2s ease}
+.switch input:checked + .track{background:linear-gradient(135deg,var(--acc),#8B5CF6);border-color:transparent}
+.switch input:checked + .track::after{transform:translateX(16px)}
+.switch input:checked ~ span:last-child{color:var(--txt)}
+.switch input:focus-visible + .track{outline:2px solid var(--acc);outline-offset:2px}
+.glass-btn{border:1px solid rgba(255,255,255,.22);border-radius:999px;padding:10px 20px;color:#fff;font-weight:800;cursor:pointer;letter-spacing:.01em;
+  background:linear-gradient(135deg,rgba(47,123,255,.95),rgba(139,92,246,.85));box-shadow:inset 0 1px 0 rgba(255,255,255,.35),0 6px 18px rgba(47,123,255,.35);transition:transform .15s ease,filter .15s ease}
+.glass-btn:hover{filter:brightness(1.1)}
+.glass-btn:active{transform:scale(.97)}
+.msg{-webkit-backdrop-filter:blur(14px);backdrop-filter:blur(14px);border-radius:14px}
+@supports not ((backdrop-filter:blur(1px)) or (-webkit-backdrop-filter:blur(1px))){.glass{background:rgba(23,29,43,.92)}}
+@media(prefers-reduced-transparency:reduce){.glass{background:var(--card2);-webkit-backdrop-filter:none;backdrop-filter:none}.glass-zone::before{display:none}}
+@media(prefers-reduced-motion:reduce){.review-item,.review-item:hover{transform:none}}
+@media(max-width:640px){.glass-zone{margin:4px -4px 14px;padding:10px 4px}.review-item{padding:14px;border-radius:18px}
+  form.review{grid-template-columns:1fr}.glass-btn{width:100%;padding:12px 20px}}
 
 /* Móvil */
 @media(max-width:720px){.grid.two{grid-template-columns:1fr}}
@@ -163,7 +211,6 @@ form.review button:hover{filter:brightness(1.1)}
   table.subjects td.date{font-size:.8rem;text-align:right}
   table.rules td.value{grid-column:1/-1}
   table.rules td.label{grid-column:1/-1}
-  table.subjects td.review{grid-column:1/-1;margin-top:6px}
 }
 
 /* Mejoras pequeñas: modo actual, cifras que filtran por cuenta */

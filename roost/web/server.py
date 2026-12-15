@@ -528,20 +528,29 @@ def make_handler(app: App):
             options = "<option value='' selected disabled>Elige etiqueta…</option>" + "".join(
                 f"<option value='{e(c)}'>{e(c)}</option>" for c in choices)
 
-            def classify_form(m) -> str:
-                """Formulario de «Por revisar»: elegir la etiqueta de este correo."""
-                if not review:
-                    return ""
+            def review_card(m) -> str:
+                """Tarjeta de cristal de «Por revisar»: el correo y el formulario para elegir su etiqueta."""
                 fields = "".join(f"<input type='hidden' name='{k}' value='{e(v)}'>" for k, v in (
                     ("csrf", csrf), ("account", acc.id), ("uid", m.uid), ("msgid", m.msgid), ("period", period)))
-                return (f"<td class='review'><form class='review' method='post' action='/review'>{fields}"
-                        f"<select name='label' required aria-label='Etiqueta para este correo'>{options}</select>"
-                        f"<label class='rule'><input type='checkbox' name='regla' value='1'> Crear regla para "
-                        f"este remitente</label><button>Clasificar</button></form></td>")
+                who = m.sender_display or m.sender or "?"
+                initial = next((ch for ch in who if ch.isalnum()), "?").upper()
+                sid = f"r{e(m.uid)}"
+                return (f"<article class='glass review-item' aria-labelledby='{sid}'>"
+                        f"<div class='ri-head'><span class='avatar' aria-hidden='true'>{e(initial)}</span>"
+                        f"<div class='ri-who'><b class='ri-from'>{e(who)}</b>"
+                        f"<span class='ri-addr'>{e(m.sender)}</span></div>"
+                        f"<time class='ri-date'>{e(_fmt(m.date, s))}</time></div>"
+                        f"<p class='ri-subject' id='{sid}'>{e(m.subject or '(sin asunto)')}</p>"
+                        f"<form class='review' method='post' action='/review'>{fields}"
+                        f"<span class='glass-select'><select name='label' required aria-label='Etiqueta para este correo'>"
+                        f"{options}</select></span>"
+                        f"<label class='switch'><input type='checkbox' name='regla' value='1'>"
+                        f"<span class='track' aria-hidden='true'></span><span>Crear regla para este remitente</span></label>"
+                        f"<button class='glass-btn'>Clasificar</button></form></article>")
 
             rows = "".join(
                 f"<tr><td class='date'>{e(_fmt(m.date, s))}</td><td class='from'>{e(m.sender_display)}</td>"
-                f"<td class='subject'>{e(m.subject or '(sin asunto)')}</td>{classify_form(m)}</tr>" for m in msgs)
+                f"<td class='subject'>{e(m.subject or '(sin asunto)')}</td></tr>" for m in msgs)
             pills = "".join(
                 f"<a class='{'on' if k == period else ''}' "
                 f"href='{e('/label?' + urlencode({'account': acc.id, 'label': label, 'period': k}))}'>{e(n)}</a>"
@@ -552,13 +561,22 @@ def make_handler(app: App):
             return (f"<h1>{e(label)}</h1><div class='filters'><div class='pills'>{pills}</div></div>"
                     f"<p class='note'>{e(acc.id)} · {e(dict(stats.PERIODS)[period])} · "
                     f"mostrando {len(msgs)} de {total} (leído ahora de Gmail, no se guarda)</p>"
-                    + ("<p class='note'>Estos correos no los cubría ninguna regla. Elige su etiqueta: se le pone en "
-                       "Gmail y se le quita «Por revisar». Con «Crear regla» los siguientes de ese remitente se "
-                       "clasificarán solos.</p>" if review and msgs else "")
-                    + ("<p class='msg error'>No tienes etiquetas propias en Gmail a las que mover estos correos.</p>"
-                       if review and msgs and not choices else "")
-                    + f"<div class='card'><div class='scroll'><table class='stack subjects'><tr><th>Fecha</th><th>Remitente</th>"
-                    f"<th>Asunto</th>{'<th>Clasificar</th>' if review else ''}</tr>{rows}</table></div></div>"), datos
+                    + (self.review_list(msgs, choices, review_card) if review else
+                       f"<div class='card'><div class='scroll'><table class='stack subjects'><tr><th>Fecha</th>"
+                       f"<th>Remitente</th><th>Asunto</th></tr>{rows}</table></div></div>")), datos
+
+        @staticmethod
+        def review_list(msgs, choices, card) -> str:
+            """«Por revisar» en estilo cristal: una tarjeta por correo sobre un fondo de luz suave."""
+            if not msgs:
+                return ("<section class='glass-zone'><div class='glass glass-empty'><b>Nada por revisar</b>"
+                        "<p>Todos los correos de este periodo tienen ya su etiqueta.</p></div></section>")
+            intro = ("<div class='glass glass-intro'><b>Ninguna regla cubría estos correos</b>"
+                     "<p>Elige la etiqueta de cada uno: se le pone en Gmail y se le quita «Por revisar». "
+                     "Con <i>Crear regla</i>, los siguientes de ese remitente se clasificarán solos.</p></div>")
+            if not choices:
+                intro += "<p class='msg error'>No tienes etiquetas propias en Gmail a las que mover estos correos.</p>"
+            return f"<section class='glass-zone'>{intro}<div class='review-list'>{''.join(map(card, msgs))}</div></section>"
 
         def rules_page(self, s: Settings, csrf):
             parts = ["<h1>Reglas</h1><p class='note'>Solo lectura. Se editan en config/rules/ "
