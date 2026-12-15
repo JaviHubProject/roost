@@ -596,3 +596,28 @@ def test_rules_page_shows_source_badges_and_escapes(env):
     assert "<span class='badge manual'>manual</span>" in body and "<span class='badge learned'>aprendida</span>" in body
     assert "manuales: 1 · aprendidas: 1" in body
     assert "&lt;b&gt;Compras&lt;/b&gt;" in body and "<b>Compras</b>" not in body
+
+
+# ----- mejoras pequeñas -----
+
+def test_stats_shows_mode_and_account_tiles_filter(env):
+    c, *_ = env
+    c.login()
+    _, body = c.req("GET", "/?period=7d")
+    assert "Modo simulación" in body and "Modo apply" not in body
+    assert "<a class='tile' href='/?period=7d&amp;account=uno'" in body
+
+
+def test_label_page_period_pills(env):
+    c, *_ = env
+    c.login()
+    _, body = c.req("GET", "/label?" + urlencode({"account": "uno", "label": "Compras", "period": "7d"}))
+    assert "<a class='on' href='/label?account=uno&amp;label=Compras&amp;period=7d'>" in body
+    assert "href='/label?account=uno&amp;label=Compras&amp;period=all'" in body
+
+
+def test_not_found_page_links_home(env):
+    c, *_ = env
+    c.login()
+    r, body = c.req("GET", "/nada")
+    assert r.status == 404 and "<a class='button' href='/'>" in body

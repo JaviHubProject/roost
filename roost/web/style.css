@@ -153,3 +153,13 @@ a.button{display:inline-block;background:linear-gradient(135deg,var(--acc),var(-
   table.rules td.value{grid-column:1/-1}
   table.rules td.label{grid-column:1/-1}
 }
+
+/* Mejoras pequeñas: modo actual, cifras que filtran por cuenta */
+.title{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:6px}
+.title h1{margin:0}
+.mode{display:inline-flex;align-items:center;gap:6px;padding:3px 11px;border-radius:999px;font-size:.8rem;font-weight:600}
+.mode::before{content:"";width:7px;height:7px;border-radius:50%;background:currentColor}
+.mode.sim{color:#ffd27a;background:rgba(255,190,80,.12)}
+.mode.apply{color:var(--ok);background:rgba(95,211,141,.12)}
+a.tile{color:var(--txt);text-decoration:none;transition:border-color .15s,transform .15s}
+a.tile:hover{border-color:#3a4562;transform:translateY(-1px)}

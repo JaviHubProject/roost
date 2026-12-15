@@ -241,7 +241,8 @@ def make_handler(app: App):
                 return self.send(200, self.rules_page(s, csrf))
             if url.path == "/accounts":
                 return self.send(200, self.accounts_page(s, vault, csrf))
-            self.send(404, page("No encontrado", "<p>No encontrado.</p>", csrf))
+            self.send(404, page("No encontrado", "<div class='card'><h1>No encontrado</h1>"
+                                "<p>Esta página no existe.</p><a class='button' href='/'>Ir a Estadísticas</a></div>", csrf))
 
         def do_POST(self):
             g = self.guard()
@@ -359,7 +360,8 @@ def make_handler(app: App):
             ok = [c for c in counts if c.total is not None and not c.error]
             total = sum(c.total for c in ok) if ok else "—"
             tiles = f"<div class='tile total'><span>Total con etiqueta</span><b>{total}</b></div>" + "".join(
-                f"<div class='tile'><span>{e(c.account)}</span><b>{'—' if c.total is None else c.total}</b></div>"
+                f"<a class='tile' href='{e(link(account=c.account))}' title='Ver solo {e(c.account)}'>"
+                f"<span>{e(c.account)}</span><b>{'—' if c.total is None else c.total}</b></a>"
                 for c in counts)
             fetched = (f"<p class='note'>Leído de Gmail el {e(when(min(c.fetched_at for c in counts)))} "
                        f"({e(s.timezone)}). Se guarda en caché {live.CACHE_SECONDS // 60} minutos. "
@@ -408,7 +410,9 @@ def make_handler(app: App):
                    f"<div class='scroll'><table><tr><th>Periodo</th>" + "".join(f"<th>{e(a)}</th>" for a in cols)
                    + f"<th>Total</th></tr>{series}</table></div>" if d["total"] else "<p>Sin datos en este periodo.</p>")
                 + "</div>")
-            body = (f"<h1>Estadísticas</h1><div class='filters'><div class='pills'>{pills}</div>"
+            mode = ("<span class='mode apply' title='Roost añade etiquetas en Gmail'>Modo apply</span>" if s.apply
+                    else "<span class='mode sim' title='Roost no cambia nada en Gmail'>Modo simulación</span>")
+            body = (f"<div class='title'><h1>Estadísticas</h1>{mode}</div><div class='filters'><div class='pills'>{pills}</div>"
                     f"<div class='pills'>{accp}</div></div>"
                     f"{retry}{fetched}<div class='tiles'>{tiles}</div>"
                     f"<div class='grid'>{''.join(blocks) or '<p>No hay cuentas configuradas.</p>'}</div>"
@@ -457,7 +461,12 @@ def make_handler(app: App):
             rows = "".join(
                 f"<tr><td class='date'>{e(_fmt(m.date, s))}</td><td class='from'>{e(m.sender_display)}</td>"
                 f"<td class='subject'>{e(m.subject or '(sin asunto)')}</td></tr>" for m in msgs)
-            return (f"<h1>{e(label)}</h1><p class='note'>{e(acc.id)} · {e(dict(stats.PERIODS)[period])} · "
+            pills = "".join(
+                f"<a class='{'on' if k == period else ''}' "
+                f"href='{e('/label?' + urlencode({'account': acc.id, 'label': label, 'period': k}))}'>{e(n)}</a>"
+                for k, n in stats.PERIODS)
+            return (f"<h1>{e(label)}</h1><div class='filters'><div class='pills'>{pills}</div></div>"
+                    f"<p class='note'>{e(acc.id)} · {e(dict(stats.PERIODS)[period])} · "
                     f"mostrando {len(msgs)} de {total} (leído ahora de Gmail, no se guarda)</p>"
                     f"<div class='card'><div class='scroll'><table class='stack subjects'><tr><th>Fecha</th><th>Remitente</th>"
                     f"<th>Asunto</th></tr>{rows}</table></div></div>")
