@@ -22,14 +22,6 @@ document.addEventListener("toggle", (ev) => {
 document.addEventListener("click", (ev) => {
   if (!ev.target.closest("details.dd")) document.querySelectorAll("details.dd[open]").forEach((o) => { o.open = false; });
 });
-// «Abrir en Gmail»: en el móvil, Gmail web redirige a su versión móvil y pierde qué correo abrir,
-// así que se usa el enlace de esa versión (data-movil, el hilo del correo). Se cambia el href justo
-// antes de que el navegador siga el enlace.
-const MOVIL = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent);
-document.addEventListener("click", (ev) => {
-  const a = MOVIL && ev.target.closest("a[data-movil]");
-  if (a) a.href = a.dataset.movil;
-}, true);
 document.addEventListener("keydown", (ev) => {
   if (ev.key !== "Escape") return;
   const open = document.querySelector("details.dd[open]");

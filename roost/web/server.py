@@ -236,24 +236,6 @@ def gmail_link(email: str, msgid: str) -> str:
     return f"https://mail.google.com/mail/?authuser={quote(email, safe='@')}#all/{int(msgid):x}"
 
 
-def gmail_mobile_link(email: str, thrid: str) -> str:
-    """Lo mismo para Gmail web en el móvil: mail.google.com/mail/ redirige ahí a /mail/mu/ y pierde el
-    #all/<id>, así que se enlaza directo a la versión móvil, que abre hilos: #cv/<carpeta>/<X-GM-THRID
-    en hexadecimal>. '' si falta el id del hilo."""
-    if not thrid.isdigit():
-        return ""
-    return f"https://mail.google.com/mail/mu/mp/?authuser={quote(email, safe='@')}#cv/All%20Mail/{int(thrid):x}"
-
-
-def _gmail_attrs(email: str, m) -> str:
-    """href (ordenador) y data-movil (app.js lo usa en el móvil) para abrir el correo `m` en Gmail."""
-    href = gmail_link(email, m.msgid)
-    if not href:
-        return ""
-    mob = gmail_mobile_link(email, m.thrid)
-    return f"href='{e(href)}'" + (f" data-movil='{e(mob)}'" if mob else "")
-
-
 def _label_href(account: str, label: str, period: str) -> str:
     return "/label?" + urlencode({"account": account, "label": label, "period": period})
 
@@ -843,9 +825,9 @@ def make_handler(app: App):
                 who = who or m.sender or "?"
                 initial = next((ch for ch in who if ch.isalnum()), "?").upper()
                 sid = f"r{e(m.uid)}"
-                attrs = _gmail_attrs(acc.email, m)
-                open_btn = (f"<a class='open-gmail' {attrs} target='_blank' rel='noopener noreferrer'>"
-                            f"Abrir en Gmail<span class='sr'> (se abre fuera del panel)</span></a>") if attrs else ""
+                href = gmail_link(acc.email, m.msgid)
+                open_btn = (f"<a class='open-gmail' href='{e(href)}' target='_blank' rel='noopener noreferrer'>"
+                            f"Abrir en Gmail<span class='sr'> (se abre fuera del panel)</span></a>") if href else ""
                 return (f"<article class='glass review-item' aria-labelledby='{sid}'>"
                         f"<div class='ri-head'><span class='avatar' aria-hidden='true'>{e(initial)}</span>"
                         f"<div class='ri-who'><b class='ri-from'>{e(who)}</b>"
@@ -866,9 +848,9 @@ def make_handler(app: App):
             def subject_cell(m) -> str:
                 """El asunto enlaza al correo en Gmail (tocar el resto de la fila marca su casilla)."""
                 text = e(m.subject or "(sin asunto)")
-                attrs = _gmail_attrs(acc.email, m)
-                return (f"<a class='open-gmail-link' {attrs} target='_blank' rel='noopener noreferrer' "
-                        f"title='Abrir en Gmail'>{text}</a>") if attrs else text
+                href = gmail_link(acc.email, m.msgid)
+                return (f"<a class='open-gmail-link' href='{e(href)}' target='_blank' rel='noopener noreferrer' "
+                        f"title='Abrir en Gmail'>{text}</a>") if href else text
 
             rows = "".join(
                 f"<tr>{pick(m)}<td class='date'>{e(_fmt(m.date, s))}</td><td class='from'>{e(m.sender_display)}</td>"
