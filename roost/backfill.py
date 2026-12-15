@@ -58,6 +58,13 @@ def run(job: Backfill, g) -> None:
     job.found = len(mine)
     if mine:
         g.relabel_many([m.uid.encode() for m in mine], job.label, job.remove)
+        if job.remove:
+            # Gmail a veces responde OK a -X-GM-LABELS sin quitarla: se comprueba y se quita por la carpeta
+            # (solo si el correo sigue en otra carpeta visible: la etiqueta nueva o Recibidos).
+            visible = set(g.list_labels())
+            for m in g.fetch([m.uid.encode() for m in mine]):
+                if job.remove in m.labels and (job.label in visible or "\\Inbox" in m.labels):
+                    g.drop_from_label(job.remove, m.msgid)
     job.changed = len(mine)
 
 

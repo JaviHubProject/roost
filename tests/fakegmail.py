@@ -14,6 +14,10 @@ class FakeGmail:
         self.readonly = None
         self.stored = []  # (uid, etiqueta)
         self.removed = []  # (uid, etiqueta)
+        # Como pasó con Gmail de verdad: -X-GM-LABELS desde «Todos» responde OK y no quita la etiqueta.
+        self.sticky_remove = False
+        self.drop_works = True  # \Deleted + UID EXPUNGE en la carpeta de la etiqueta sí la quita
+        self.dropped = []  # (msgid, etiqueta)
 
     def __enter__(self):
         return self
@@ -83,9 +87,22 @@ class FakeGmail:
         uid = uid.decode() if isinstance(uid, bytes) else uid
         if label == self.selected:
             return  # Gmail responde OK pero no quita la etiqueta de la carpeta abierta
+        if self.sticky_remove and self.selected == "ALL":
+            return
         self.removed.append((uid, label))
         self.messages[uid].labels.remove(label)
 
+
+    def labels_of(self, uid):
+        return list(self.messages[uid.decode() if isinstance(uid, bytes) else uid].labels)
+
+    def drop_from_label(self, label, msgid):
+        m = next((m for m in self.messages.values() if m.msgid == msgid), None)
+        if m and label in m.labels and self.drop_works:
+            m.labels.remove(label)
+            self.dropped.append((msgid, label))
+        self.selected, self.readonly = "ALL", False  # como el real: deja abierta «Todos»
+        return bool(m) and label not in m.labels
 
     def relabel_many(self, uids, add, remove=""):
         for u in uids:

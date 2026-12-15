@@ -79,14 +79,30 @@ def move(s: Settings, account: Account, opener: Opener, db, items: list[tuple[st
         # las etiquetas se cambian desde «Todos», localizando cada correo por su X-GM-MSGID.
         if not g.select_all_mail(readonly=False):
             raise ReviewError("No se pudo abrir «Todos» en Gmail.")
+        visible, stuck = None, 0
         for m in msgs:
             uids = g.search("X-GM-MSGID", m.msgid)
             if not uids:
                 raise ReviewError("Algún correo ya no está en Gmail. Recarga la página.")
             g.add_label(uids[0], label)
             g.remove_label(uids[0], from_label)
+            # Gmail a veces responde OK a -X-GM-LABELS y no quita la etiqueta (el correo seguía en
+            # «Por revisar» además de en la nueva): se comprueba y, si sigue, se quita por la carpeta.
+            now = g.labels_of(uids[0])
+            if from_label in now:
+                if visible is None:
+                    visible = set(g.list_labels())
+                # Solo si el correo sigue en otra carpeta visible por IMAP (la nueva o Recibidos):
+                # quitarlo de la última haría que Gmail aplicase su ajuste de borrado.
+                if not (label in visible or "\\Inbox" in now) or not g.drop_from_label(from_label, m.msgid):
+                    stuck += 1
             dbm.record(db, account.id, m.msgid, to_utc_iso(m.date), m.sender, label, "manual", 1)
     db.commit()
+    if stuck:
+        raise ReviewError(f"Gmail les ha puesto «{label}», pero a {stuck} no les ha quitado «{from_label}». "
+                          "Quítasela desde Gmail." if stuck > 1 else
+                          f"Gmail le ha puesto «{label}», pero no le ha quitado «{from_label}». "
+                          "Quítasela desde Gmail.")
     return msgs
 
 

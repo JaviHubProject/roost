@@ -64,3 +64,39 @@ def test_add_and_remove_label_send_gmail_store_commands():
     g.remove_label("7", "Por revisar")
     assert g.conn.calls == [("STORE", b"7", "+X-GM-LABELS", '("Compras")'),
                             ("STORE", b"7", "-X-GM-LABELS", '("Por revisar")')]
+
+
+def test_labels_of_and_drop_from_label_send_the_right_commands():
+    from roost.imap import GmailImap
+
+    class Conn:
+        def __init__(self):
+            self.calls = []
+            self.removed = False
+
+        def select(self, box, readonly=False):
+            self.calls.append(("SELECT", box, readonly))
+            return "OK", [b"1"]
+
+        def list(self):
+            return "OK", [b'(\\HasNoChildren \\All) "/" "[Gmail]/Todos"']
+
+        def uid(self, *args):
+            self.calls.append(args)
+            if args[0] == "SEARCH":
+                return "OK", [b"42"]
+            if args[0] == "FETCH":
+                labels = b'("\\\\Inbox" Compras)' if self.removed else b'("\\\\Inbox" Compras "Por revisar")'
+                return "OK", [b"1 (X-GM-LABELS " + labels + b" UID 42)"]
+            if args[0] == "EXPUNGE":
+                self.removed = True
+            return "OK", [b""]
+
+    g = GmailImap.__new__(GmailImap)
+    g.conn = Conn()
+    assert g.labels_of(b"42") == ["\\Inbox", "Compras", "Por revisar"]
+    assert g.drop_from_label("Por revisar", "123") is True
+    calls = [c for c in g.conn.calls if c[0] != "FETCH"]
+    assert calls[:4] == [("SELECT", '"Por revisar"', False), ("SEARCH", None, "X-GM-MSGID", "123"),
+                         ("STORE", b"42", "+FLAGS", "(\\Deleted)"), ("EXPUNGE", b"42")]
+    assert calls[4] == ("SELECT", '"[Gmail]/Todos"', False)  # deja abierta «Todos» con escritura

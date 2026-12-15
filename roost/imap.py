@@ -242,6 +242,34 @@ class GmailImap:
         uid = uid if isinstance(uid, bytes) else uid.encode()
         self._ok(*self.conn.uid("STORE", uid, "-X-GM-LABELS", f"({quote_mailbox(label)})"), "STORE")
 
+    def labels_of(self, uid: bytes | str) -> list[str]:
+        """Etiquetas que tiene ahora el correo `uid` de la carpeta abierta (se leen de Gmail otra vez)."""
+        uid = uid if isinstance(uid, bytes) else uid.encode()
+        for item in self._ok(*self.conn.uid("FETCH", uid, "(X-GM-LABELS)"), "FETCH"):
+            raw = item[0] if isinstance(item, tuple) else item
+            if isinstance(raw, bytes) and b"X-GM-LABELS" in raw:
+                return parse_gm_labels(raw.decode(errors="replace"))
+        return []
+
+    def drop_from_label(self, label: str, msgid: str) -> bool:
+        """Quita `label` a un correo como lo documenta Gmail para IMAP: en la carpeta de esa etiqueta,
+        \\Deleted y UID EXPUNGE de ese correo solo (Gmail le quita la etiqueta; el correo sigue en sus
+        otras carpetas). Para cuando -X-GM-LABELS responde OK y no la quita. Quien llama debe
+        asegurarse de que el correo sigue en otra carpeta visible: si fuera la última, Gmail aplicaría
+        lo que diga su ajuste de IMAP para borrados. Deja abierta «Todos» con escritura y comprueba
+        que la etiqueta ya no está."""
+        try:
+            if not self.select(label, readonly=False):
+                return False
+            uids = self.search("X-GM-MSGID", msgid)
+            if uids:
+                self._ok(*self.conn.uid("STORE", uids[0], "+FLAGS", "(\\Deleted)"), "STORE")
+                self._ok(*self.conn.uid("EXPUNGE", uids[0]), "EXPUNGE")  # solo ese UID (UIDPLUS)
+        finally:
+            self.select_all_mail(readonly=False)
+        uids = self.search("X-GM-MSGID", msgid)
+        return bool(uids) and label not in self.labels_of(uids[0])
+
     def relabel_many(self, uids: list[bytes], add: str, remove: str = "") -> None:
         """Pone `add` (y quita `remove`) a muchos correos, de FETCH_BATCH en FETCH_BATCH por orden.
         La carpeta abierta no debe ser `remove` (Gmail no la quitaría): úsalo desde «Todos»."""

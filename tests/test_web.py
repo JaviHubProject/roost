@@ -1391,3 +1391,56 @@ def test_review_cards_and_label_rows_open_in_gmail(env, review):
     m = next(m for m in g.messages.values() if "Compras" in m.labels)
     assert (f"<a class='open-gmail-link' href='https://mail.google.com/mail/?authuser=uno@example.test&amp;nomobile=1#all/{int(m.msgid):x}' "
             "target='_blank' rel='noopener noreferrer' title='Abrir en Gmail'>") in body
+
+
+# ---------- Gmail responde OK a -X-GM-LABELS y no quita «Por revisar» ----------
+
+def test_review_removes_review_label_even_when_gmail_ignores_the_store(review):
+    """Pasó de verdad: el correo quedó con «Personal/Fútbol» y «Por revisar» y volvió a la lista."""
+    c, state, g = review
+    g.sticky_remove = True
+    r, _ = c.req("POST", "/review", _review_form(c, g))
+    assert "hecho=Compras" in r.getheader("Location")
+    assert g.messages["7"].labels == ["\\Inbox", "Compras"]  # sin «Por revisar»
+    assert g.dropped == [("g7", "Por revisar")]  # quitada por la carpeta, como documenta Gmail
+    assert g.messages["8"].labels == ["\\Inbox", "Por revisar"]  # el otro, intacto
+
+
+def test_review_reports_when_review_label_cannot_be_removed(review):
+    c, state, g = review
+    g.sticky_remove, g.drop_works = True, False
+    r, _ = c.req("POST", "/review", _review_form(c, g))
+    loc = r.getheader("Location")
+    assert "aviso=" in loc and "hecho=" not in loc
+    _, body = c.view(loc)
+    assert "pero no le ha quitado «Por revisar»" in body and "msg error" in body
+    # La etiqueta nueva sí está, y queda apuntado en la base de datos.
+    assert "Compras" in g.messages["7"].labels
+    s = state["app"].load_settings()
+    db = dbm.connect(s.db_path)
+    assert db.execute("SELECT label FROM messages WHERE msgid='g7'").fetchone() == ("Compras",)
+    db.close()
+
+
+def test_review_does_not_expunge_from_last_visible_folder(review):
+    """Si el correo ya no está en Recibidos y su etiqueta nueva no se ve por IMAP, no se toca la
+    carpeta: Gmail podría aplicarle su ajuste de borrado."""
+    c, state, g = review
+    g.sticky_remove = True
+    g.messages["7"].labels.remove("\\Inbox")
+    form = _review_form(c, g)
+    real = g.list_labels
+    calls = []
+    # 1.ª llamada (comprobar que «Compras» existe en Gmail): normal; después, «Compras» oculta en IMAP.
+    g.list_labels = lambda: (calls.append(1), real() if len(calls) == 1 else [x for x in real() if x != "Compras"])[1]
+    c.req("POST", "/review", form)
+    assert g.dropped == [] and "Por revisar" in g.messages["7"].labels
+
+
+def test_backfill_run_also_drops_label_gmail_did_not_remove():
+    from roost.backfill import Backfill, run
+    g = FakeGmail([msg(2, "nuevo@tienda.test", labels=("\\Inbox", "Por revisar"))])
+    g.sticky_remove = True
+    job = Backfill("uno", "nuevo@tienda.test", "Compras", "Por revisar")
+    run(job, g)
+    assert g.messages["2"].labels == ["\\Inbox", "Compras"] and g.dropped == [("g2", "Por revisar")]
