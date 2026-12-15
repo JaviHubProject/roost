@@ -108,7 +108,7 @@ NOSCRIPT = ("<noscript><div class='card'><p class='error'>Esta página necesita 
 # Segundo interruptor de «Crear regla»: solo se ve con ese marcado (CSS) y solo cuenta con él (servidor).
 PAST_SWITCH = ("<label class='switch pasados'><input type='checkbox' name='pasados' value='1'>"
                "<span class='track' aria-hidden='true'></span>"
-               "<span>Aplicar también a sus correos anteriores (en segundo plano)</span></label>")
+               "<span>Aplicar también a sus correos anteriores</span></label>")
 
 
 NAV = (("/", "Estadísticas"), ("/rules", "Reglas"), ("/accounts", "Cuentas"))
@@ -183,8 +183,9 @@ def label_table(account: str, by_label, period: str, pinned: str = "") -> str:
     """Etiquetas por cantidad (de más a menos), con «Por revisar» arriba."""
     rows = _pinned_first(by_label, pinned)
     top = max(n for _, n in rows)
+    pin = " class='pin'"  # fuera del f-string: Python 3.11 no admite las mismas comillas dentro de {…}
     return "<table>" + "".join(
-        f"<tr{" class='pin'" if lab == pinned else ''}><td><a href='{e(_label_href(account, lab, period))}'>"
+        f"<tr{pin if lab == pinned else ''}><td><a href='{e(_label_href(account, lab, period))}'>"
         f"{e(lab)}</a></td><td class='num'>{n}</td>"
         f"<td class='bar'><meter min='0' max='{top}' value='{n}'></meter></td></tr>"
         for lab, n in rows) + "</table>"
