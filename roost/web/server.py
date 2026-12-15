@@ -115,7 +115,7 @@ def page_open(title: str, csrf: str | None = None, active: str = "") -> str:
         links = "".join(f"<a href='{href}'{' aria-current=page' if href == active else ''}>{text}</a>"
                         for href, text in NAV)
         nav = (f"<nav>{links}"
-               f"<form method='post' action='/logout'><input type='hidden' name='csrf' value='{e(csrf)}'>"
+               f"<form method='post' action='/logout' data-cargando='Saliendo…'><input type='hidden' name='csrf' value='{e(csrf)}'>"
                f"<button>Salir</button></form></nav>")
     return (f"<!DOCTYPE html><html lang='es'><head><meta charset='utf-8'>"
             f"<meta name='viewport' content='width=device-width,initial-scale=1'>"
@@ -124,7 +124,9 @@ def page_open(title: str, csrf: str | None = None, active: str = "") -> str:
             f"<img class='logo' src='/logo.png' alt='' width='34' height='28'><b>Roost</b></a>{nav}</header>")
 
 
-PAGE_CLOSE = "</div></body></html>"
+# app.js va en todas las páginas: carga los datos de las que esperan a Gmail y, al enviar un
+# formulario, tapa la pantalla con la animación de carga hasta que llega la respuesta.
+PAGE_CLOSE = f"<script src='{ASSETS['app.js']}'></script></div></body></html>"
 
 
 def page(title: str, body: str, csrf: str | None = None, active: str = "") -> str:
@@ -265,7 +267,7 @@ def make_handler(app: App):
             tiempo, app.js lo pone por su cuenta."""
             wait_s = f"{app.deadline + 5:g}"
             body = (f"{before}{LOADER}<main id='contenido' data-api='{e(api)}' data-timeout='{wait_s}'></main>"
-                    f"{NOSCRIPT}<script src='{ASSETS['app.js']}'></script>")
+                    f"{NOSCRIPT}")
             self.send(200, page(title, body, csrf, active))
 
         def api(self, render) -> None:
@@ -502,7 +504,7 @@ def make_handler(app: App):
             err = f"<p class='error'>{e(error)}</p>" if error else ""
             return page("Entrar", "<div class='card login'><img class='big-logo' src='/icon-192.png' alt=''>"
                         f"<h1>Entrar</h1><p class='note'>Panel de tu clasificador de correo</p>{err}"
-                        "<form method='post' action='/login'>"
+                        "<form method='post' action='/login' data-cargando='Entrando…'>"
                         "<input type='password' name='password' autocomplete='current-password' autofocus required>"
                         "<button>Entrar</button></form></div>")
 
@@ -706,7 +708,7 @@ def make_handler(app: App):
                         f"<span class='ri-addr'>{e(m.sender)}</span></div>"
                         f"<time class='ri-date'>{e(_fmt(m.date, s))}</time></div>"
                         f"<p class='ri-subject' id='{sid}'>{e(m.subject or '(sin asunto)')}</p>"
-                        f"<form class='review' method='post' action='/review'>{fields}"
+                        f"<form class='review' method='post' action='/review' data-cargando='Clasificando en Gmail…'>{fields}"
                         f"<span class='glass-select'><select name='label' required aria-label='Etiqueta para este correo'>"
                         f"{options}</select></span>"
                         f"<label class='switch'><input type='checkbox' name='regla' value='1'>"
@@ -729,7 +731,7 @@ def make_handler(app: App):
                     f"<option value='{e(c)}'>{e(c)}</option>" for c in targets)
                 fields = "".join(f"<input type='hidden' name='{k}' value='{e(v)}'>" for k, v in (
                     ("csrf", csrf), ("account", acc.id), ("from", label), ("period", period), ("orden", order)))
-                bulk = (f"<form id='mover' class='bulk' method='post' action='/move'>{fields}"
+                bulk = (f"<form id='mover' class='bulk' method='post' action='/move' data-cargando='Cambiando etiquetas en Gmail…'>{fields}"
                         f"<span class='glass-select'><select name='label' required "
                         f"aria-label='Etiqueta nueva para los correos marcados'>{opts}</select></span>"
                         f"<label class='switch'><input type='checkbox' name='regla' value='1'>"
@@ -801,7 +803,7 @@ def make_handler(app: App):
                         + (f"<p class='msg error'>{e(err)}</p>" if err else ""))
 
             def form(name, title, fields, button):
-                return (f"<div class='card'><h2>{e(title)}</h2><form class='form' method='post' action='/accounts'>"
+                return (f"<div class='card'><h2>{e(title)}</h2><form class='form' method='post' action='/accounts' data-cargando='Probando la conexión con Gmail…'>"
                         f"<input type='hidden' name='csrf' value='{e(csrf)}'>"
                         f"<input type='hidden' name='action' value='{name}'>{fields}"
                         f"<button>{e(button)}</button></form>{notice(name)}</div>")

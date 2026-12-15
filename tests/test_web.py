@@ -530,10 +530,29 @@ def test_loader_on_data_pages_not_on_others(env):
     c, *_ = env
     c.login()
     _, body = c.req("GET", "/label?" + urlencode({"account": "uno", "label": "Compras"}))
-    assert "class='loader'" in body and "<noscript>" in body
+    assert "class='loader'" in body and "<noscript>" in body and body.count("<script") == 1
     for path in ("/rules", "/accounts"):
         _, body = c.req("GET", path)
-        assert "class='loader'" not in body and "<script" not in body
+        # Sin animación de entrada (no esperan a Gmail), pero con app.js para la de los formularios.
+        assert "class='loader'" not in body and "<noscript>" not in body and body.count("<script") == 1
+
+
+def test_every_post_form_shows_loading_animation(env):
+    c, state, _ = env
+    c.login()
+    _, js = c.req("GET", "/app.js")
+    for needed in ('addEventListener("submit"', "dataset.cargando", "dataset.enviando", "roost-anim", "pageshow"):
+        assert needed in js, needed
+    state["fallback"] = "Por revisar"
+    state["gmail"].messages["7"] = msg(7, "n@x.test", labels=("Por revisar",),
+                                       date=datetime.now(timezone.utc).strftime("%a, %d %b %Y %H:%M:%S +0000"))
+    pages = [c.req("GET", "/login")[1], c.req("GET", "/accounts")[1],
+             c.view("/label?" + urlencode({"account": "uno", "label": "Por revisar", "period": "7d"}))[1],
+             c.view("/label?" + urlencode({"account": "uno", "label": "Compras", "period": "7d"}))[1]]
+    forms = [f for p in pages for f in re.findall(r"<form [^>]*method='post'[^>]*>", p)]
+    assert len(forms) >= 6  # login, salir, 2 de cuentas, clasificar y mover
+    for f in forms:
+        assert "data-cargando='" in f, f
 
 
 def test_loader_uses_roost_icon_without_svg(env):
@@ -740,7 +759,7 @@ def test_review_list_offers_label_choice_per_email(review):
     c, state, g = review
     _, body = c.view("/label?" + urlencode({"account": "uno", "label": "Por revisar", "period": "7d"}))
     _balanced(body)
-    assert body.count("<form class='review' method='post' action='/review'>") == 2
+    assert body.count("<form class='review' method='post' action='/review' data-cargando='Clasificando en Gmail…'>") == 2
     assert "<option value='Compras'>Compras</option>" in body
     assert "<option value='Por revisar'>" not in body  # no se ofrece la propia «Por revisar»
     assert "name='regla' value='1'" in body
@@ -1042,7 +1061,7 @@ def _move_form(c, g, uids, label="Compras", **extra):
 def test_label_list_offers_checkboxes_and_move_form(casa):
     c, state, g = casa
     _, body = c.view("/label?" + urlencode({"account": "uno", "label": "Casa/Domótica", "period": "7d"}))
-    assert "<form id='mover' class='bulk' method='post' action='/move'>" in body
+    assert "<form id='mover' class='bulk' method='post' action='/move' data-cargando='Cambiando etiquetas en Gmail…'>" in body
     assert "<input type='checkbox' name='m' value='5:g5' form='mover'" in body
     assert "data-todos='m'" in body
     opts = body.split("<form id='mover'")[1].split("</select>")[0]

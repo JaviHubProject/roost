@@ -183,6 +183,10 @@ a.back:hover{color:var(--txt);background:rgba(255,255,255,.07)}
 .loader{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;min-height:55vh;color:var(--mut);animation:fade .3s .25s both}
 .loader p{margin:0;font-size:.72rem;font-weight:800;letter-spacing:.12em;text-transform:uppercase}
 #contenido.listo{animation:fade .3s both}
+/* La misma animación tapando la pantalla mientras se envía un formulario (tapar() en app.js) */
+.loader.overlay{position:fixed;inset:0;z-index:50;min-height:0;background:rgba(5,7,12,.74);color:var(--txt);
+  -webkit-backdrop-filter:blur(8px);backdrop-filter:blur(8px)}
+@media(prefers-reduced-transparency:reduce){.loader.overlay{background:var(--bg);-webkit-backdrop-filter:none;backdrop-filter:none}}
 .roost-anim{display:block;width:80px;height:80px;object-fit:contain;animation:breathe 1.5s ease-in-out infinite}
 @keyframes fade{from{opacity:0}to{opacity:1}}
 @keyframes breathe{0%,100%{transform:scale(.94);opacity:.75;filter:drop-shadow(0 0 0 rgba(47,123,255,0))}50%{transform:scale(1.04);opacity:1;filter:drop-shadow(0 0 18px rgba(47,123,255,.55))}}

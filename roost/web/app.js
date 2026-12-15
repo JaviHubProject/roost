@@ -19,6 +19,48 @@ document.addEventListener("click", (ev) => {
   if (casilla) casilla.checked = !casilla.checked;
 });
 
+// Al enviar un formulario (Clasificar, Cambiar etiqueta, Cuentas, Entrar...) la página espera a Gmail:
+// se tapa la pantalla con la animación de Roost hasta que llega la respuesta, y no se envía dos veces.
+// El texto sale de data-cargando del formulario.
+function tapar(texto) {
+  const capa = document.createElement("div");
+  capa.className = "loader overlay";
+  capa.setAttribute("role", "status");
+  capa.setAttribute("aria-live", "polite");
+  const img = document.createElement("img");
+  img.className = "roost-anim";
+  img.src = "/loader.png";
+  img.alt = "";
+  img.width = 80;
+  img.height = 80;
+  const p = document.createElement("p");
+  p.textContent = texto;
+  capa.append(img, p);
+  document.body.append(capa);
+}
+
+document.addEventListener("submit", (ev) => {
+  const form = ev.target;
+  if (ev.defaultPrevented || (form.getAttribute("method") || "").toLowerCase() !== "post") return;
+  if (form.dataset.enviando) {
+    ev.preventDefault(); // ya se está enviando: un segundo toque no repite la acción
+    return;
+  }
+  form.dataset.enviando = "1";
+  form.setAttribute("aria-busy", "true");
+  tapar(form.dataset.cargando || "Un momento…");
+});
+
+// Al volver atrás, el navegador puede enseñar la página tal como quedó (con la capa puesta).
+window.addEventListener("pageshow", (ev) => {
+  if (!ev.persisted) return;
+  document.querySelectorAll(".loader.overlay").forEach((c) => c.remove());
+  document.querySelectorAll("form[data-enviando]").forEach((f) => {
+    delete f.dataset.enviando;
+    f.removeAttribute("aria-busy");
+  });
+});
+
 (function () {
   const main = document.getElementById("contenido");
   if (!main || !main.dataset.api) return;
