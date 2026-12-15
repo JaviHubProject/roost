@@ -5,7 +5,7 @@ Formato basado en [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/). V
 ## [Sin publicar]
 
 ### Añadido
-- Abrir un correo en Gmail: botón *Abrir en Gmail* en las tarjetas de *Por revisar*, y el asunto enlazado en la lista de una etiqueta. Abre la cuenta correcta (`?authuser=<correo>`; con `/mail/u/<correo>/` Gmail daba «Temporary Error (404)» si esa cuenta no tenía sesión en el navegador). En el móvil lo abre la app de Gmail si el sistema le deja abrir los enlaces de mail.google.com; si no, el navegador.
+- Abrir un correo en Gmail: botón *Abrir en Gmail* en las tarjetas de *Por revisar*, y el asunto enlazado en la lista de una etiqueta. Abre la cuenta correcta (`?authuser=<correo>`; con `/mail/u/<correo>/` Gmail daba «Temporary Error (404)» si esa cuenta no tenía sesión en el navegador). En Android se pide a la app de Gmail que busque el correo (`rfc822msgid:`, por su Message-ID); si la app no lo acepta, se abre la web. En el móvil lo abre la app de Gmail si el sistema le deja abrir los enlaces de mail.google.com; si no, el navegador.
 - *Cuentas*: botones ↑ ↓ para elegir en qué orden salen las cuentas en *Estadísticas* (cifras, pestañas y tarjetas). Se guarda en `data/roost.db`; `config/roost.toml` no se toca.
 - *Estadísticas*: orden «Más reciente», con la etiqueta que recibió el último correo arriba y la fecha de ese correo al lado.
 

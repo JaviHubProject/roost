@@ -1391,3 +1391,26 @@ def test_review_cards_and_label_rows_open_in_gmail(env, review):
     m = next(m for m in g.messages.values() if "Compras" in m.labels)
     assert (f"<a class='open-gmail-link' href='https://mail.google.com/mail/?authuser=uno@example.test#all/{int(m.msgid):x}' "
             "target='_blank' rel='noopener noreferrer' title='Abrir en Gmail'>") in body
+
+
+def test_gmail_app_link_searches_message_id_with_web_fallback():
+    from roost.web.server import gmail_app_link
+    web = "https://mail.google.com/mail/?authuser=uno@example.test#all/abc"
+    link = gmail_app_link("CA+x=1@mail.example.test", web)
+    assert link == ("intent:#Intent;action=android.intent.action.SEARCH;package=com.google.android.gm;"
+                    "S.query=rfc822msgid%3ACA%2Bx%3D1%40mail.example.test;"
+                    "S.browser_fallback_url=https%3A%2F%2Fmail.google.com%2Fmail%2F%3Fauthuser%3Duno%40example.test%23all%2Fabc;end")
+    assert gmail_app_link("", web) == "" and gmail_app_link("a;b@x", web) == ""
+
+
+def test_open_in_gmail_has_app_link_on_android(env, review):
+    c, state, _ = env
+    g = state["gmail"]
+    for i, m in enumerate(g.messages.values()):
+        m.msgid = str(1700000000000000000 + i)
+        m.message_id = f"id{i}@mail.example.test"
+    _, body = c.view("/label?" + urlencode({"account": "uno", "label": "Por revisar", "period": "all"}))
+    assert "data-app='intent:#Intent;action=android.intent.action.SEARCH;package=com.google.android.gm;" \
+           "S.query=rfc822msgid%3Aid" in body
+    _, js = c.req("GET", "/app.js")
+    assert "a[data-app]" in js and "location.href = a.dataset.app" in js

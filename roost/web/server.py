@@ -236,6 +236,29 @@ def gmail_link(email: str, msgid: str) -> str:
     return f"https://mail.google.com/mail/?authuser={quote(email, safe='@')}#all/{int(msgid):x}"
 
 
+GMAIL_ANDROID = "com.google.android.gm"
+
+
+def gmail_app_link(message_id: str, fallback: str) -> str:
+    """Enlace de Android (intent:) que pide a la app de Gmail buscar este correo por su Message-ID
+    (rfc822msgid: da solo ese correo). Si la app no acepta la búsqueda, Chrome abre `fallback` (el
+    enlace web). La app busca en la cuenta que tenga elegida. '' si falta el Message-ID."""
+    if not message_id or any(ch in message_id for ch in " ;\r\n"):
+        return ""
+    return ("intent:#Intent;action=android.intent.action.SEARCH;"
+            f"package={GMAIL_ANDROID};S.query={quote('rfc822msgid:' + message_id, safe='')};"
+            f"S.browser_fallback_url={quote(fallback, safe='')};end")
+
+
+def _gmail_attrs(email: str, m) -> str:
+    """href (enlace web) y data-app (app.js lo usa en Android) para abrir el correo `m` en Gmail."""
+    href = gmail_link(email, m.msgid)
+    if not href:
+        return ""
+    app_link = gmail_app_link(getattr(m, "message_id", ""), href)
+    return f"href='{e(href)}'" + (f" data-app='{e(app_link)}'" if app_link else "")
+
+
 def _label_href(account: str, label: str, period: str) -> str:
     return "/label?" + urlencode({"account": account, "label": label, "period": period})
 
@@ -825,9 +848,9 @@ def make_handler(app: App):
                 who = who or m.sender or "?"
                 initial = next((ch for ch in who if ch.isalnum()), "?").upper()
                 sid = f"r{e(m.uid)}"
-                href = gmail_link(acc.email, m.msgid)
-                open_btn = (f"<a class='open-gmail' href='{e(href)}' target='_blank' rel='noopener noreferrer'>"
-                            f"Abrir en Gmail<span class='sr'> (se abre fuera del panel)</span></a>") if href else ""
+                attrs = _gmail_attrs(acc.email, m)
+                open_btn = (f"<a class='open-gmail' {attrs} target='_blank' rel='noopener noreferrer'>"
+                            f"Abrir en Gmail<span class='sr'> (se abre fuera del panel)</span></a>") if attrs else ""
                 return (f"<article class='glass review-item' aria-labelledby='{sid}'>"
                         f"<div class='ri-head'><span class='avatar' aria-hidden='true'>{e(initial)}</span>"
                         f"<div class='ri-who'><b class='ri-from'>{e(who)}</b>"
@@ -848,9 +871,9 @@ def make_handler(app: App):
             def subject_cell(m) -> str:
                 """El asunto enlaza al correo en Gmail (tocar el resto de la fila marca su casilla)."""
                 text = e(m.subject or "(sin asunto)")
-                href = gmail_link(acc.email, m.msgid)
-                return (f"<a class='open-gmail-link' href='{e(href)}' target='_blank' rel='noopener noreferrer' "
-                        f"title='Abrir en Gmail'>{text}</a>") if href else text
+                attrs = _gmail_attrs(acc.email, m)
+                return (f"<a class='open-gmail-link' {attrs} target='_blank' rel='noopener noreferrer' "
+                        f"title='Abrir en Gmail'>{text}</a>") if attrs else text
 
             rows = "".join(
                 f"<tr>{pick(m)}<td class='date'>{e(_fmt(m.date, s))}</td><td class='from'>{e(m.sender_display)}</td>"
