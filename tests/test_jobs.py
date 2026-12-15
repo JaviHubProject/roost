@@ -199,3 +199,23 @@ def test_alerts_failing_account_does_not_stop_the_others(tmp_path, db, caplog):
     assert sent == ["buena: Etiqueta Importante"]
     assert "rota: error en alertas" in caplog.text
     assert dbm.get_meta(db, "alerts.seeded.rota") is None  # la cuenta rota no queda sembrada
+
+
+def test_classify_sends_security_subjects_to_security_label(tmp_path, db):
+    s = settings(tmp_path, general={"fallback_label": "Por revisar"}, security={"label": "Seguridad"})
+    write_rules(s, RULES)
+    g = FakeGmail([msg(1, "a@tienda.test", subject="Incidente de seguridad en tu pedido"),
+                   msg(2, "x@otro.test", subject="Actividad sospechosa en tu cuenta"),
+                   msg(3, "a@tienda.test", subject="Tu pedido ha salido")])
+    rep = classify_account(s, ACC, db, lambda a: g, apply=True)
+    assert sorted(g.stored) == [("1", "Seguridad"), ("2", "Seguridad"), ("3", "Compras")]
+    assert rep.by_label == {"Seguridad": 2, "Compras": 1}
+    assert db.execute("SELECT DISTINCT rule_source FROM messages WHERE label='Seguridad'").fetchall() == [("security",)]
+
+
+def test_security_is_off_by_default(tmp_path, db):
+    s = settings(tmp_path)
+    write_rules(s, RULES)
+    g = FakeGmail([msg(1, "a@tienda.test", subject="Incidente de seguridad")])
+    classify_account(s, ACC, db, lambda a: g, apply=True)
+    assert g.stored == [("1", "Compras")]

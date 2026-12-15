@@ -1,5 +1,7 @@
 """Gmail falso en memoria con la misma interfaz que roost.imap.GmailImap."""
 
+from dataclasses import replace
+
 from roost.imap import Message
 
 
@@ -55,7 +57,9 @@ class FakeGmail:
         return [m.uid.encode() for m in self._in_selected()]
 
     def fetch(self, uids, with_subject=False):
-        return [self.messages[u.decode()] for u in uids if u.decode() in self.messages]
+        # Como Gmail: sin with_subject no llega el asunto. La copia comparte la lista de etiquetas.
+        found = [self.messages[u.decode()] for u in uids if u.decode() in self.messages]
+        return found if with_subject else [replace(m, subject="") for m in found]
 
     def thread_ids(self, uids):
         return {self.messages[u.decode()].thrid for u in uids} | self.starred_threads
@@ -73,7 +77,7 @@ class FakeGmail:
         self.messages[uid].labels.remove(label)
 
 
-def msg(uid, sender, labels=("\\Inbox",), thrid=None, date="Mon, 14 Dec 2026 10:00:00 +0000"):
+def msg(uid, sender, labels=("\\Inbox",), thrid=None, date="Mon, 14 Dec 2026 10:00:00 +0000", subject=None):
     return Message(uid=str(uid), msgid=f"g{uid}", thrid=thrid or f"t{uid}", labels=list(labels),
-                   sender=sender, sender_display=sender, subject=f"Asunto {uid}", date=date)
+                   sender=sender, sender_display=sender, subject=subject or f"Asunto {uid}", date=date)
 

@@ -595,6 +595,9 @@ def make_handler(app: App):
         def rules_page(self, s: Settings, csrf):
             parts = ["<h1>Reglas</h1><p class='note'>Solo lectura. Se editan en config/rules/ "
                      "y con <code>roost learn --apply</code>. Las manuales mandan sobre las aprendidas.</p>"]
+            if s.security_label:
+                parts.append(f"<p class='note'>Seguridad activada: los correos cuyo asunto hable de un problema de "
+                             f"seguridad van a <span class='chip'>{e(s.security_label)}</span> antes que cualquier regla.</p>")
             for a in s.accounts:
                 try:
                     rules = load_rules(s, a.id)

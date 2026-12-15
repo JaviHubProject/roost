@@ -16,6 +16,13 @@ max_per_run = 300
 # id = "personal"
 # email = "tu.nombre@gmail.com"
 
+[security]
+# Correos cuyo asunto habla de un problema de seguridad («incidente de seguridad», «brecha de
+# datos», «actividad sospechosa», «acceso no autorizado», «security alert»...) van a esta
+# etiqueta antes de mirar ninguna regla de remitente. Da igual mayúsculas y tildes.
+label = ""                    # p. ej. "Seguridad" ("" = desactivado)
+extra_keywords = []           # frases tuyas además de las de serie, p. ej. ["phishing"]
+
 [learning]
 min_messages = 2              # correos mínimos de un remitente para aprender su regla
 max_per_label = 500           # correos más recientes que se leen de cada etiqueta

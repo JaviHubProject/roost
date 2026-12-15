@@ -14,7 +14,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from roost.classify import Rule, validate_rule
+from roost.classify import Rule, validate_label, validate_rule
 
 ACCOUNT_ID = re.compile(r"^[a-z0-9][a-z0-9_-]{0,31}$")
 TIME_HHMM = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
@@ -67,6 +67,8 @@ class Settings:
     web_port: int = 8080
     web_allowed_networks: list[str] = field(default_factory=lambda: list(DEFAULT_NETWORKS))
     web_session_hours: int = 12
+    security_label: str = ""  # vacío = desactivado
+    security_extra_keywords: list[str] = field(default_factory=list)
 
     @property
     def config_dir(self) -> Path:
@@ -127,6 +129,7 @@ def parse_settings(raw: dict, base: Path) -> Settings:
     digest = raw.get("digest", {})
     ntfy = raw.get("ntfy", {})
     web = raw.get("web", {})
+    security = raw.get("security", {})
 
     accounts = []
     seen = set()
@@ -170,7 +173,17 @@ def parse_settings(raw: dict, base: Path) -> Settings:
         web_port=_get(web, "port", int, 8080),
         web_allowed_networks=list(_get(web, "allowed_networks", list, DEFAULT_NETWORKS)),
         web_session_hours=_get(web, "session_hours", int, 12),
+        security_label=_get(security, "label", str, ""),
+        security_extra_keywords=list(_get(security, "extra_keywords", list, [])),
     )
+
+    if s.security_label:
+        try:
+            validate_label(s.security_label)
+        except ValueError as e:
+            raise ConfigError(f"security.label: {e}") from e
+    if not all(isinstance(k, str) and k.strip() for k in s.security_extra_keywords):
+        raise ConfigError("security.extra_keywords debe ser una lista de frases de texto")
 
     if s.mode not in ("simulate", "apply"):
         raise ConfigError("general.mode debe ser 'simulate' o 'apply'")

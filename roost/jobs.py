@@ -63,12 +63,13 @@ def classify_account(s: Settings, account: Account, db, opener: Opener, apply: b
         if not g.select("INBOX", readonly=not apply):
             raise RuntimeError("No se pudo abrir INBOX")
         uids = g.search_recent_inbox(s.lookback_days)[-s.max_per_run:]
-        for m in g.fetch(uids):
+        for m in g.fetch(uids, with_subject=bool(s.security_label)):  # el asunto solo hace falta para seguridad
             rep.seen += 1
             if m.user_labels:
                 rep.already_labeled += 1  # ya lo etiquetó la persona, un filtro o Roost
                 continue
-            d = classify(rules, m.sender, s.fallback_label)
+            d = classify(rules, m.sender, s.fallback_label, subject=m.subject,
+                         security_label=s.security_label, security_extra=s.security_extra_keywords)
             if d.label is None:
                 rep.no_rule += 1
                 continue
