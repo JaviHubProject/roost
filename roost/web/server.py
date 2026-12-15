@@ -10,6 +10,7 @@ import hashlib
 import html
 import json
 import logging
+import re
 from concurrent.futures import wait
 from datetime import datetime, timezone
 from http import cookies
@@ -31,7 +32,9 @@ log = logging.getLogger("roost.web")
 COOKIE = "roost_session"
 MAX_SUBJECTS = 100
 DEFAULT_PERIOD = "24h"  # lo que se ve al entrar: lo más ligero; el resto de periodos se precarga
-ORDERS = (("cantidad", "Cantidad"), ("carpetas", "Carpetas"))
+ORDERS = (("cantidad", "Cantidad"), ("carpetas", "Carpetas"))  # etiquetas en Estadísticas
+MAIL_ORDERS = (("recientes", "Más recientes"), ("antiguos", "Más antiguos"),
+               ("remitente", "Remitente"), ("asunto", "Asunto"))  # correos en la lista de una etiqueta
 MAX_BODY = 16384  # holgado para mover hasta MAX_MOVE correos de una vez
 SOURCES = {"manual": "manual", "learned": "aprendida"}
 
@@ -133,6 +136,29 @@ def retry_box(text: str, href: str, hint: str = "") -> str:
     hint = f"<p class='note'>{e(hint)}</p>" if hint else ""
     return (f"<div class='card retry'><p class='error'>{e(text)}</p>{hint}"
             f"<a class='button' href='{e(href)}'>Reintentar</a></div>")
+
+
+def mail_order(value: str) -> str:
+    return value if value in dict(MAIL_ORDERS) else MAIL_ORDERS[0][0]
+
+
+def _order_back(f: dict) -> dict:
+    """{"orden": ...} para volver a la lista con el mismo orden (nada si es el de por defecto)."""
+    order = mail_order(f.get("orden", ""))
+    return {} if order == MAIL_ORDERS[0][0] else {"orden": order}
+
+
+_REPLY_PREFIX =re.compile(r"^\s*((re|rv|fwd?|reenviar|aw|wg)\s*:\s*)+", re.IGNORECASE)
+
+
+def sort_mails(msgs: list, order: str) -> None:
+    """Ordena la lista en su sitio. Remitente y asunto, de la A a la Z (sin «Re:»/«Fwd:» delante del
+    asunto) y, a igualdad, los más recientes antes. Por fecha usa la cabecera Date y, a igualdad, el UID."""
+    msgs.sort(key=lambda m: (to_utc_iso(m.date), int(m.uid)), reverse=order != "antiguos")
+    if order == "remitente":
+        msgs.sort(key=lambda m: (m.sender_display.removesuffix(f" <{m.sender}>") or m.sender).casefold())
+    elif order == "asunto":
+        msgs.sort(key=lambda m: _REPLY_PREFIX.sub("", m.subject or "").strip().casefold())
 
 
 def _label_href(account: str, label: str, period: str) -> str:
@@ -377,7 +403,7 @@ def make_handler(app: App):
             period = f.get("period", DEFAULT_PERIOD)
             period = period if period in stats.PERIOD_KEYS else DEFAULT_PERIOD
             from_label, label = f.get("from", ""), f.get("label", "")
-            back = {"account": f.get("account", ""), "label": from_label, "period": period}
+            back = {"account": f.get("account", ""), "label": from_label, "period": period, **_order_back(f)}
             try:
                 acc = s.account(f.get("account", ""))
             except Exception:
@@ -405,7 +431,7 @@ def make_handler(app: App):
             period = f.get("period", DEFAULT_PERIOD)
             period = period if period in stats.PERIOD_KEYS else DEFAULT_PERIOD
             label = f.get("label", "")
-            back = {"account": f.get("account", ""), "label": s.fallback_label, "period": period}
+            back = {"account": f.get("account", ""), "label": s.fallback_label, "period": period, **_order_back(f)}
             try:
                 acc = s.account(f.get("account", ""))
             except Exception:
@@ -619,12 +645,20 @@ def make_handler(app: App):
             acc, label, period = self.label_args(s, q)
             if acc is None:
                 return "<p>Cuenta o etiqueta no válidas.</p>", {"error": "Cuenta o etiqueta no válidas."}
-            return self.subjects(s, vault, acc, label, period, csrf)
+            return self.subjects(s, vault, acc, label, period, csrf, mail_order(q.get("orden", [""])[0]))
 
-        def subjects(self, s: Settings, vault, acc: Account, label: str, period: str, csrf: str = ""):
+        def subjects(self, s: Settings, vault, acc: Account, label: str, period: str, csrf: str = "",
+                     order: str = MAIL_ORDERS[0][0]):
             start = stats.period_start(period, s.tz)
             review = bool(s.fallback_label) and label == s.fallback_label and bool(csrf)
-            here = "/label?" + urlencode({"account": acc.id, "label": label, "period": period})
+
+            def lhref(**kw) -> str:
+                p = {"account": acc.id, "label": label, "period": period, "orden": order, **kw}
+                if p["orden"] == MAIL_ORDERS[0][0]:
+                    p["orden"] = ""  # el orden por defecto no ensucia la URL
+                return "/label?" + urlencode({k: v for k, v in p.items() if v})
+
+            here = lhref()
 
             def read():
                 with app.opener_factory(vault)(acc) as g:
@@ -632,7 +666,9 @@ def make_handler(app: App):
                         raise RuntimeError("esa etiqueta no existe en Gmail")
                     crit = ["SINCE", start.strftime("%d-%b-%Y")] if start else ["ALL"]
                     uids = g.search(*crit)
-                    msgs = g.fetch(uids[-MAX_SUBJECTS:], with_subject=True)
+                    # Si hay más de MAX_SUBJECTS: los más antiguos al pedir ese orden; si no, los más recientes.
+                    picked = uids[:MAX_SUBJECTS] if order == "antiguos" else uids[-MAX_SUBJECTS:]
+                    msgs = g.fetch(picked, with_subject=True)
                     return len(uids), msgs, (target_labels(s, g.list_labels()) if csrf else [])
 
             fut = live.in_background(read)
@@ -650,14 +686,15 @@ def make_handler(app: App):
             if start:
                 cutoff = start.astimezone(timezone.utc).isoformat(timespec="seconds")
                 msgs = [m for m in msgs if to_utc_iso(m.date) >= cutoff]
-            msgs.sort(key=lambda m: int(m.uid), reverse=True)
+            sort_mails(msgs, order)
             options = "<option value='' selected disabled>Elige etiqueta…</option>" + "".join(
                 f"<option value='{e(c)}'>{e(c)}</option>" for c in choices)
 
             def review_card(m) -> str:
                 """Tarjeta de cristal de «Por revisar»: el correo y el formulario para elegir su etiqueta."""
                 fields = "".join(f"<input type='hidden' name='{k}' value='{e(v)}'>" for k, v in (
-                    ("csrf", csrf), ("account", acc.id), ("uid", m.uid), ("msgid", m.msgid), ("period", period)))
+                    ("csrf", csrf), ("account", acc.id), ("uid", m.uid), ("msgid", m.msgid), ("period", period),
+                    ("orden", order)))
                 # sender_display es «Nombre <dirección>»: arriba solo el nombre, la dirección va debajo.
                 who = m.sender_display.removesuffix(f" <{m.sender}>") if m.sender else m.sender_display
                 who = who or m.sender or "?"
@@ -691,7 +728,7 @@ def make_handler(app: App):
                 opts = "<option value='' selected disabled>Mover a…</option>" + "".join(
                     f"<option value='{e(c)}'>{e(c)}</option>" for c in targets)
                 fields = "".join(f"<input type='hidden' name='{k}' value='{e(v)}'>" for k, v in (
-                    ("csrf", csrf), ("account", acc.id), ("from", label), ("period", period)))
+                    ("csrf", csrf), ("account", acc.id), ("from", label), ("period", period), ("orden", order)))
                 bulk = (f"<form id='mover' class='bulk' method='post' action='/move'>{fields}"
                         f"<span class='glass-select'><select name='label' required "
                         f"aria-label='Etiqueta nueva para los correos marcados'>{opts}</select></span>"
@@ -701,13 +738,16 @@ def make_handler(app: App):
                         f"<p class='note'>Marca los correos: se les pone la etiqueta elegida y se les quita "
                         f"«{e(label)}».</p></form>")
             pills = "".join(
-                f"<a class='{'on' if k == period else ''}' "
-                f"href='{e('/label?' + urlencode({'account': acc.id, 'label': label, 'period': k}))}'>{e(n)}</a>"
+                f"<a class='{'on' if k == period else ''}' href='{e(lhref(period=k))}'>{e(n)}</a>"
                 for k, n in stats.PERIODS)
-            datos = {"cuenta": acc.id, "etiqueta": label, "periodo": period, "total": total, "mostrados": len(msgs),
+            orderp = "<span class='lbl'>Orden</span>" + "".join(
+                f"<a class='{'on' if k == order else ''}' href='{e(lhref(orden=k))}'>{e(n)}</a>" for k, n in MAIL_ORDERS)
+            datos = {"cuenta": acc.id, "etiqueta": label, "periodo": period, "orden": order,
+                     "total": total, "mostrados": len(msgs),
                      "asuntos": [{"fecha": _fmt(m.date, s), "remitente": m.sender_display, "asunto": m.subject or ""}
                                  for m in msgs]}
-            return (f"<h1>{e(label)}</h1><div class='filters'><div class='pills'>{pills}</div></div>"
+            return (f"<h1>{e(label)}</h1><div class='filters'><div class='pills'>{pills}</div>"
+                    f"<div class='pills'>{orderp}</div></div>"
                     f"<p class='note'>{e(acc.id)} · {e(dict(stats.PERIODS)[period])} · "
                     f"mostrando {len(msgs)} de {total} (leído ahora de Gmail, no se guarda)</p>"
                     + (self.review_list(msgs, choices, review_card) if review else

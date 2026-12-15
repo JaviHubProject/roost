@@ -1103,3 +1103,45 @@ def test_move_needs_csrf(casa):
     form = [("csrf" if k == "csrf" else k, "falso" if k == "csrf" else v) for k, v in _move_form(c, g, ["5"])]
     r, _ = c.req("POST", "/move", form)
     assert r.status == 403 and g.stored == []
+
+
+# ---------- Orden de los correos en la lista de una etiqueta ----------
+
+def test_sort_mails_orders():
+    from roost.web.server import sort_mails
+    a = msg(1, "zeta@x.test", date="Mon, 14 Dec 2026 10:00:00 +0000", subject="Re: Factura")
+    b = msg(2, "ana@x.test", date="Tue, 15 Dec 2026 09:00:00 +0000", subject="pedido enviado")
+    c = msg(3, "Bea <bea@x.test>", date="Sun, 13 Dec 2026 08:00:00 +0000", subject="Aviso")
+    c.sender, c.sender_display = "bea@x.test", "Bea <bea@x.test>"
+
+    def uids(order):
+        ms = [a, b, c]
+        sort_mails(ms, order)
+        return [m.uid for m in ms]
+
+    assert uids("recientes") == ["2", "1", "3"]
+    assert uids("antiguos") == ["3", "1", "2"]
+    assert uids("remitente") == ["2", "3", "1"]  # ana, Bea (por el nombre), zeta
+    assert uids("asunto") == ["3", "1", "2"]  # Aviso, (Re:) Factura, pedido
+
+
+def test_label_list_order_pills_and_kept_after_move(casa):
+    c, state, g = casa
+    g.messages["5"].subject, g.messages["6"].subject, g.messages["9"].subject = "Zeta", "Alfa", "Media"
+    q = {"account": "uno", "label": "Casa/Domótica", "period": "7d"}
+    _, body = c.view("/label?" + urlencode(q))
+    assert c.last_json["datos"]["orden"] == "recientes"
+    assert "<span class='lbl'>Orden</span>" in body and ">Más antiguos</a>" in body
+    _, body = c.view("/label?" + urlencode({**q, "orden": "asunto"}))
+    assert body.index(">Alfa<") < body.index(">Media<") < body.index(">Zeta<")
+    assert "href='/label?account=uno&amp;label=Casa%2FDom%C3%B3tica&amp;period=30d&amp;orden=asunto'" in body
+    assert "<input type='hidden' name='orden' value='asunto'>" in body
+    form = _move_form(c, g, ["5"]) + [("orden", "asunto")]
+    r, _ = c.req("POST", "/move", form)
+    assert "orden=asunto" in r.getheader("Location")
+
+
+def test_label_list_bad_order_falls_back_to_recent(casa):
+    c, *_ = casa
+    c.view("/label?" + urlencode({"account": "uno", "label": "Casa/Domótica", "period": "7d", "orden": "<x>"}))
+    assert c.last_json["datos"]["orden"] == "recientes"
