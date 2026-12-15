@@ -95,17 +95,44 @@ def test_requires_login(env):
         assert r.status == 303 and r.getheader("Location") == "/login"
 
 
-def test_logo_public_and_in_header(env):
-    c, *_ = env
+def _get_raw(c, path):
     conn = http.client.HTTPConnection("127.0.0.1", c.port, timeout=10)
-    conn.request("GET", "/logo.png")
+    conn.request("GET", path)
     r = conn.getresponse()
     data = r.read()
     conn.close()
-    assert r.status == 200 and r.getheader("Content-Type") == "image/png"
-    assert data.startswith(b"\x89PNG\r\n\x1a\n")
-    _, body = c.req("GET", "/login")
-    assert "<img src='/logo.png'" in body
+    return r, data
+
+
+@pytest.mark.parametrize("path,ctype,magic", [
+    ("/logo.png", "image/png", b"\x89PNG\r\n\x1a\n"),
+    ("/favicon.ico", "image/x-icon", b"\x00\x00\x01\x00"),
+    ("/favicon-32.png", "image/png", b"\x89PNG\r\n\x1a\n"),
+    ("/apple-touch-icon.png", "image/png", b"\x89PNG\r\n\x1a\n"),
+    ("/icon-192.png", "image/png", b"\x89PNG\r\n\x1a\n"),
+    ("/icon-512.png", "image/png", b"\x89PNG\r\n\x1a\n"),
+    ("/icon-maskable-512.png", "image/png", b"\x89PNG\r\n\x1a\n"),
+])
+def test_icons_public(env, path, ctype, magic):
+    c, *_ = env
+    r, data = _get_raw(c, path)  # sin iniciar sesión: la página de acceso también los usa
+    assert r.status == 200 and r.getheader("Content-Type") == ctype and data.startswith(magic)
+
+
+def test_manifest_and_head_links(env):
+    import json
+    c, *_ = env
+    r, data = _get_raw(c, "/manifest.webmanifest")
+    assert r.status == 200 and r.getheader("Content-Type") == "application/manifest+json"
+    m = json.loads(data)
+    assert m["name"] == "Roost" and {i["purpose"] for i in m["icons"]} == {"any", "maskable"}
+    for icon in m["icons"]:
+        assert _get_raw(c, icon["src"])[0].status == 200
+    r, body = c.req("GET", "/login")
+    for link in ("rel='icon' href='/favicon.ico'", "rel='apple-touch-icon' href='/apple-touch-icon.png'",
+                 "rel='manifest' href='/manifest.webmanifest'", "<img class='logo' src='/logo.png'"):
+        assert link in body
+    assert "manifest-src 'self'" in r.getheader("Content-Security-Policy")
 
 
 def test_wrong_password(env):

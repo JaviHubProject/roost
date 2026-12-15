@@ -7,6 +7,7 @@ Tailscale, nunca para Internet: ver docs/seguridad.md.
 from __future__ import annotations
 
 import html
+import json
 import logging
 from datetime import datetime, timezone
 from http import cookies
@@ -29,7 +30,7 @@ MAX_SUBJECTS = 100
 MAX_BODY = 4096
 
 SECURITY_HEADERS = {
-    "Content-Security-Policy": "default-src 'none'; style-src 'self'; img-src 'self'; "
+    "Content-Security-Policy": "default-src 'none'; style-src 'self'; img-src 'self'; manifest-src 'self'; "
                                "form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
     "X-Content-Type-Options": "nosniff",
     "X-Frame-Options": "DENY",
@@ -38,6 +39,35 @@ SECURITY_HEADERS = {
 }
 
 e = html.escape
+
+# Ficheros públicos (también en la página de acceso): ruta -> (fichero en roost.web, tipo).
+# Los iconos los genera scripts/iconos.py.
+STATIC = {
+    "/style.css": ("style.css", "text/css; charset=utf-8"),
+    "/logo.png": ("icons/logo-64.png", "image/png"),
+    "/favicon.ico": ("icons/favicon.ico", "image/x-icon"),
+    "/favicon-32.png": ("icons/favicon-32.png", "image/png"),
+    "/apple-touch-icon.png": ("icons/apple-touch-icon.png", "image/png"),
+    "/icon-192.png": ("icons/icon-192.png", "image/png"),
+    "/icon-512.png": ("icons/icon-512.png", "image/png"),
+    "/icon-maskable-512.png": ("icons/icon-maskable-512.png", "image/png"),
+}
+
+MANIFEST = json.dumps({
+    "name": "Roost", "short_name": "Roost", "start_url": "/", "display": "standalone",
+    "background_color": "#0f1115", "theme_color": "#0f1115",
+    "icons": [
+        {"src": "/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any"},
+        {"src": "/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any"},
+        {"src": "/icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable"},
+    ],
+}).encode()
+
+HEAD_ICONS = ("<link rel='icon' href='/favicon.ico' sizes='16x16 32x32 48x48'>"
+              "<link rel='icon' type='image/png' sizes='32x32' href='/favicon-32.png'>"
+              "<link rel='apple-touch-icon' href='/apple-touch-icon.png'>"
+              "<link rel='manifest' href='/manifest.webmanifest'>"
+              "<meta name='theme-color' content='#0f1115'>")
 
 
 def page(title: str, body: str, csrf: str | None = None) -> str:
@@ -48,8 +78,9 @@ def page(title: str, body: str, csrf: str | None = None) -> str:
                f"<button>Salir</button></form></nav>")
     return (f"<!DOCTYPE html><html lang='es'><head><meta charset='utf-8'>"
             f"<meta name='viewport' content='width=device-width,initial-scale=1'>"
-            f"<title>{e(title)} · Roost</title><link rel='stylesheet' href='/style.css'></head>"
-            f"<body><div class='wrap'><header><img src='/logo.png' alt='' width='32' height='32'><b>Roost</b>{nav}</header>{body}</div></body></html>")
+            f"<title>{e(title)} · Roost</title><link rel='stylesheet' href='/style.css'>{HEAD_ICONS}</head>"
+            f"<body><div class='wrap'><header><img class='logo' src='/logo.png' alt='' width='32' height='32'>"
+            f"<b>Roost</b>{nav}</header>{body}</div></body></html>")
 
 
 class App:
@@ -117,13 +148,13 @@ def make_handler(app: App):
 
         def do_GET(self):
             url = urlparse(self.path)
-            if url.path == "/style.css":
-                css = resources.files("roost.web").joinpath("style.css").read_bytes()
-                return self.send(200, css, "text/css; charset=utf-8",
+            if url.path in STATIC:
+                name, ctype = STATIC[url.path]
+                data = resources.files("roost.web").joinpath(name).read_bytes()
+                return self.send(200, data, ctype, headers={"Cache-Control": "max-age=3600"})
+            if url.path == "/manifest.webmanifest":
+                return self.send(200, MANIFEST, "application/manifest+json",
                                  headers={"Cache-Control": "max-age=3600"})
-            if url.path == "/logo.png":
-                png = resources.files("roost.web").joinpath("logo.png").read_bytes()
-                return self.send(200, png, "image/png", headers={"Cache-Control": "max-age=3600"})
             g = self.guard()
             if not g:
                 return

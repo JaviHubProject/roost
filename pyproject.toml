@@ -24,7 +24,7 @@ packages = ["roost", "roost.web"]
 version = { attr = "roost.__version__" }
 
 [tool.setuptools.package-data]
-"roost.web" = ["style.css", "logo.png"]
+"roost.web" = ["style.css", "icons/*.png", "icons/*.ico"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

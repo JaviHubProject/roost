@@ -5,7 +5,7 @@ Formato basado en [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/). V
 ## [Sin publicar]
 
 ### Añadido
-- Logo de Roost en la cabecera del panel web (`/logo.png`, 128×128).
+- Logos de Roost en el panel: logo en la cabecera, favicon, icono de pantalla de inicio (apple-touch-icon) y manifest con iconos `any` y `maskable`. Se generan con `scripts/iconos.py`.
 - Página *Cuentas* en el panel: añadir cuentas y guardar o cambiar su contraseña de aplicación, con prueba de conexión. Cada cambio pide de nuevo la contraseña del panel.
 
 ### Cambiado

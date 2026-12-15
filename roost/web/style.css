@@ -4,6 +4,7 @@ body{margin:0;font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;b
 .wrap{max-width:1100px;margin:0 auto;padding:16px 14px 40px}
 header{display:flex;align-items:center;gap:16px;margin-bottom:18px;flex-wrap:wrap}
 header b{font-size:1.2rem}
+header .logo{height:32px;width:auto;flex:none;display:block;margin-right:-6px}
 nav{display:flex;gap:14px;align-items:center;margin-left:auto}
 nav a{color:var(--txt);text-decoration:none}
 nav form{margin:0}
