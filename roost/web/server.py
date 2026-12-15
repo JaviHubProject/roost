@@ -16,7 +16,7 @@ from datetime import datetime, timezone
 from http import cookies
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from importlib import resources
-from urllib.parse import parse_qs, urlencode, urlparse
+from urllib.parse import parse_qs, quote, urlencode, urlparse
 
 from roost import db as dbm
 from roost.accounts import AccountError, add_account, normalize_app_password, set_app_password
@@ -223,6 +223,15 @@ def filter_bar(groups) -> str:
                   f"<div class='menu' role='group' aria-label='{e(title)}'>{links}</div></details>")
     # <div> y no <nav>: las reglas de «nav» (menú principal) le pondrían overflow y recortarían el menú.
     return f"<div class='filterbar n{len(groups)}' role='group' aria-label='Filtros'>{menus}</div>"
+
+
+def gmail_link(email: str, msgid: str) -> str:
+    """Enlace para abrir un correo en Gmail: /mail/u/<cuenta>/ elige la cuenta (si hay varias abiertas)
+    y #all/<X-GM-MSGID en hexadecimal> abre ese correo. En el móvil lo abre la app de Gmail si el
+    sistema le deja abrir los enlaces de mail.google.com; si no, el navegador. '' si falta el id."""
+    if not msgid.isdigit():
+        return ""
+    return f"https://mail.google.com/mail/u/{quote(email, safe='@')}/#all/{int(msgid):x}"
 
 
 def _label_href(account: str, label: str, period: str) -> str:
@@ -814,12 +823,15 @@ def make_handler(app: App):
                 who = who or m.sender or "?"
                 initial = next((ch for ch in who if ch.isalnum()), "?").upper()
                 sid = f"r{e(m.uid)}"
+                href = gmail_link(acc.email, m.msgid)
+                open_btn = (f"<a class='open-gmail' href='{e(href)}' target='_blank' rel='noopener noreferrer'>"
+                            f"Abrir en Gmail<span class='sr'> (se abre fuera del panel)</span></a>") if href else ""
                 return (f"<article class='glass review-item' aria-labelledby='{sid}'>"
                         f"<div class='ri-head'><span class='avatar' aria-hidden='true'>{e(initial)}</span>"
                         f"<div class='ri-who'><b class='ri-from'>{e(who)}</b>"
                         f"<span class='ri-addr'>{e(m.sender)}</span></div>"
                         f"<time class='ri-date'>{e(_fmt(m.date, s))}</time></div>"
-                        f"<p class='ri-subject' id='{sid}'>{e(m.subject or '(sin asunto)')}</p>"
+                        f"<p class='ri-subject' id='{sid}'>{e(m.subject or '(sin asunto)')}</p>{open_btn}"
                         f"<form class='review' method='post' action='/review' data-cargando='Clasificando en Gmail…'>{fields}"
                         f"<span class='glass-select'><select name='label' required aria-label='Etiqueta para este correo'>"
                         f"{options}</select></span>"
@@ -831,9 +843,16 @@ def make_handler(app: App):
             pick = (lambda m: f"<td class='pick'><input type='checkbox' name='m' value='{e(m.uid)}:{e(m.msgid)}' "
                               f"form='mover' aria-label='Seleccionar: {e(m.subject or '(sin asunto)')}'></td>") if movable \
                 else (lambda m: "")
+            def subject_cell(m) -> str:
+                """El asunto enlaza al correo en Gmail (tocar el resto de la fila marca su casilla)."""
+                text = e(m.subject or "(sin asunto)")
+                href = gmail_link(acc.email, m.msgid)
+                return (f"<a class='open-gmail-link' href='{e(href)}' target='_blank' rel='noopener noreferrer' "
+                        f"title='Abrir en Gmail'>{text}</a>") if href else text
+
             rows = "".join(
                 f"<tr>{pick(m)}<td class='date'>{e(_fmt(m.date, s))}</td><td class='from'>{e(m.sender_display)}</td>"
-                f"<td class='subject'>{e(m.subject or '(sin asunto)')}</td></tr>" for m in msgs)
+                f"<td class='subject'>{subject_cell(m)}</td></tr>" for m in msgs)
             head_pick = ("<th class='pick'><input type='checkbox' data-todos='m' aria-label='Seleccionar todos'></th>"
                          if movable else "")
             bulk = ""

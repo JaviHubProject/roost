@@ -432,3 +432,13 @@ h2::before{background:linear-gradient(180deg,#fff,var(--acc))}
 @media(prefers-reduced-transparency:reduce){.dd .menu{background:var(--card2);-webkit-backdrop-filter:none;backdrop-filter:none}
   .dd .val{background:var(--card);-webkit-backdrop-filter:none;backdrop-filter:none}}
 p.note.fetched{text-align:center;margin-left:auto;margin-right:auto}
+/* Abrir el correo en Gmail (gmail_link en server.py) */
+.sr{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap;border:0}
+a.open-gmail{align-self:flex-start;display:inline-flex;align-items:center;gap:6px;min-height:34px;padding:6px 14px;border-radius:999px;
+  font-size:.8rem;font-weight:800;color:var(--txt);text-decoration:none;background:linear-gradient(160deg,rgba(255,255,255,.12),rgba(255,255,255,.05));
+  border:1px solid var(--rim);box-shadow:var(--shine);transition:border-color .15s,background .15s}
+a.open-gmail::after{content:"↗";font-size:.9rem;line-height:1}
+a.open-gmail:hover,a.open-gmail:focus-visible{border-color:rgba(255,255,255,.5);background:linear-gradient(160deg,rgba(255,255,255,.18),rgba(255,255,255,.08))}
+a.open-gmail-link{color:var(--txt);text-decoration:none}
+a.open-gmail-link::after{content:" ↗";color:var(--acc);font-size:.85em}
+a.open-gmail-link:hover,a.open-gmail-link:focus-visible{text-decoration:underline;text-underline-offset:3px}

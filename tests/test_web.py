@@ -1366,3 +1366,28 @@ def test_label_dates_only_fetched_for_most_recent_order(env):
     assert calls == []
     c.view("/?period=all&orden=recientes")
     assert calls  # ahora sí
+
+
+# ---------- Abrir un correo en Gmail ----------
+
+def test_gmail_link_format():
+    from roost.web.server import gmail_link
+    assert gmail_link("a.b+x@example.test", "1700000000000000001") == \
+        "https://mail.google.com/mail/u/a.b%2Bx@example.test/#all/" + format(1700000000000000001, "x")
+    assert gmail_link("a@example.test", "") == "" and gmail_link("a@example.test", "abc") == ""
+
+
+def test_review_cards_and_label_rows_open_in_gmail(env, review):
+    c, state, _ = env
+    c.login()
+    g = state["gmail"]
+    for i, m in enumerate(g.messages.values()):  # en Gmail el X-GM-MSGID es un número (el falso usa «g7»)
+        m.msgid = str(1700000000000000000 + i)
+    _, body = c.view("/label?" + urlencode({"account": "uno", "label": "Por revisar", "period": "all"}))
+    some = next(m for m in g.messages.values() if "Por revisar" in m.labels)
+    href = f"https://mail.google.com/mail/u/uno@example.test/#all/{int(some.msgid):x}"
+    assert f"<a class='open-gmail' href='{href}' target='_blank' rel='noopener noreferrer'>Abrir en Gmail" in body
+    _, body = c.view("/label?" + urlencode({"account": "uno", "label": "Compras", "period": "all"}))
+    m = next(m for m in g.messages.values() if "Compras" in m.labels)
+    assert (f"<a class='open-gmail-link' href='https://mail.google.com/mail/u/uno@example.test/#all/{int(m.msgid):x}' "
+            "target='_blank' rel='noopener noreferrer' title='Abrir en Gmail'>") in body
