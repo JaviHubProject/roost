@@ -31,6 +31,9 @@ services:
       interval: 60s
       timeout: 10s
       retries: 3
+      # Al arrancar comprueba cada 2 s (Docker Engine 25+): pasa a healthy en segundos, no al minuto.
+      start_period: 60s
+      start_interval: 2s
 
   worker:
     <<: *roost

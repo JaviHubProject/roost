@@ -204,6 +204,8 @@ docker compose build
 docker compose up -d
 ```
 
+O todo de una vez con `scripts/actualizar.sh` (desde la carpeta de Roost, por defecto `~/roost`; otra con `ROOST_DIR=...`). Se niega a seguir si hay cambios sin commit o si `git pull` no es un avance rápido. Después reconstruye, arranca y espera hasta 60 s (`ESPERA=...`) a que el panel esté *healthy*. Si algo falla, enseña el error y los últimos registros del panel y sale con un código distinto de cero.
+
 La imagen base y las dependencias están fijadas por digest y por hash. Las actualizaciones llegan como cambios del repositorio, revisados, y no cada vez que reconstruyes. Mira `CHANGELOG.md` antes de actualizar.
 
 ## Desinstalar
