@@ -6,6 +6,7 @@ Formato basado en [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/). V
 
 ### Cambiado
 - Nuevo diseño del panel: cabecera fija con la sección actual resaltada, filtros agrupados (*Periodo*, *Cuenta*) que se desplazan en horizontal en el móvil, cifra total destacada, barras con degradado y página de acceso con el logo. En el móvil, la lista de asuntos y las reglas se muestran como fichas en lugar de tablas anchas. *Reglas* distingue con distintivos las manuales de las aprendidas y muestra cuántas hay de cada tipo. Mismas rutas y misma lógica.
+- El panel adopta el estilo visual de las otras apps de la casa (Kalorika y JDM): tema oscuro casi negro con superficies de borde fino, títulos y cifras en negrita itálica, cabeceras de sección en versalitas con barrita de acento, filtros y menú como selector segmentado (chips desplazables en el móvil) y botones en píldora. Solo cambia la hoja de estilos y el color del tema; mismo HTML, rutas y lógica.
 
 ### Añadido
 - Animación de carga con el icono de Roost (la imagen de `RoostIco.png` a 80 px, sola sobre el fondo como el splash de Kalorika y JDM, animada con CSS, sin GIF ni JavaScript) mientras *Estadísticas* y la lista de asuntos esperan a Gmail. La página envía primero la cabecera y la animación, y el contenido cuando llega.

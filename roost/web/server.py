@@ -58,7 +58,7 @@ STATIC = {
 
 MANIFEST = json.dumps({
     "name": "Roost", "short_name": "Roost", "start_url": "/", "display": "standalone",
-    "background_color": "#0f1115", "theme_color": "#0f1115",
+    "background_color": "#06080D", "theme_color": "#06080D",
     "icons": [
         {"src": "/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any"},
         {"src": "/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any"},
@@ -70,7 +70,7 @@ HEAD_ICONS = ("<link rel='icon' href='/favicon.ico' sizes='16x16 32x32 48x48'>"
               "<link rel='icon' type='image/png' sizes='32x32' href='/favicon-32.png'>"
               "<link rel='apple-touch-icon' href='/apple-touch-icon.png'>"
               "<link rel='manifest' href='/manifest.webmanifest'>"
-              "<meta name='theme-color' content='#0f1115'>")
+              "<meta name='theme-color' content='#06080D'>")
 
 
 # Pantalla de carga: el icono de Roost (RoostIco.png, ver scripts/iconos.py) solo y centrado
