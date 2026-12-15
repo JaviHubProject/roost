@@ -177,3 +177,25 @@ def test_digest(tmp_path, db):
 def test_to_utc_iso():
     assert to_utc_iso("Mon, 14 Dec 2026 10:00:00 +0100") == "2026-12-14T09:00:00+00:00"
     assert to_utc_iso("basura").endswith("+00:00")
+
+
+def test_alerts_failing_account_does_not_stop_the_others(tmp_path, db, caplog):
+    raw = {"account": [{"id": "rota", "email": "rota@example.test"}, {"id": "buena", "email": "yo@example.test"}],
+           "alerts": {"enabled": True, "labels": ["Importante"]}}
+    s = parse_settings(raw, tmp_path)
+    g = FakeGmail([msg(1, "a@x.test", labels=("\\Inbox", "Importante"))])
+
+    def opener(account):
+        if account.id == "rota":
+            raise OSError("Falta la contraseña de aplicación")
+        return g
+
+    sent = []
+    send = lambda t, b: sent.append(t)
+    assert run_alerts(s, None, db, opener, send=send) == 0  # siembra "buena" aunque "rota" falle
+    g.messages["2"] = msg(2, "b@x.test", labels=("\\Inbox", "Importante"))
+    with caplog.at_level("ERROR"):
+        assert run_alerts(s, None, db, opener, send=send) == 1
+    assert sent == ["buena: Etiqueta Importante"]
+    assert "rota: error en alertas" in caplog.text
+    assert dbm.get_meta(db, "alerts.seeded.rota") is None  # la cuenta rota no queda sembrada

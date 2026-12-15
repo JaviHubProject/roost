@@ -4,6 +4,9 @@ Formato basado en [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/). V
 
 ## [Sin publicar]
 
+### Corregido
+- Alertas: si una cuenta falla (sin contraseña, sin red…), se registra el error y se siguen revisando las demás. Antes se dejaban de revisar las cuentas que iban detrás.
+
 ## [0.2.0] - 2026-12-15
 
 ### Añadido

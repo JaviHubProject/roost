@@ -127,36 +127,46 @@ def alert_reasons(s: Settings, account: Account, m, starred_threads: set[str]) -
 
 
 def run_alerts(s: Settings, vault: Vault, db, opener: Opener, send=None) -> int:
+    """Revisa cada cuenta y avisa por ntfy. Si una cuenta falla, se registra y se siguen revisando las demás."""
     send = send or (lambda title, body: _ntfy(s, vault, title, body, ["envelope"]))
     sent = 0
     for account in s.accounts:
-        seed_key = f"alerts.seeded.{account.id}"
-        seeding = dbm.get_meta(db, seed_key) is None  # 1ª vez: marca lo existente sin avisar
-        with opener(account) as g:
-            starred = set()
-            if s.alerts_starred_replies and g.select_starred():
-                starred = g.thread_ids(g.search("ALL"))
-            if not g.select("INBOX", readonly=True):
+        try:
+            sent += _alerts_account(s, account, db, opener, send)
+        except Exception as e:
+            log.error("%s: error en alertas: %s", account.id, e)
+    return sent
+
+
+def _alerts_account(s: Settings, account: Account, db, opener: Opener, send) -> int:
+    sent = 0
+    seed_key = f"alerts.seeded.{account.id}"
+    seeding = dbm.get_meta(db, seed_key) is None  # 1ª vez: marca lo existente sin avisar
+    with opener(account) as g:
+        starred = set()
+        if s.alerts_starred_replies and g.select_starred():
+            starred = g.thread_ids(g.search("ALL"))
+        if not g.select("INBOX", readonly=True):
+            return 0  # sin INBOX no se siembra: se reintenta en la próxima pasada
+        for m in g.fetch(g.search_recent_inbox(1)):
+            if not m.msgid or db.execute("SELECT 1 FROM alerts_sent WHERE account=? AND msgid=?",
+                                         (account.id, m.msgid)).fetchone():
                 continue
-            for m in g.fetch(g.search_recent_inbox(1)):
-                if not m.msgid or db.execute("SELECT 1 FROM alerts_sent WHERE account=? AND msgid=?",
-                                             (account.id, m.msgid)).fetchone():
-                    continue
-                reasons = alert_reasons(s, account, m, starred)
-                if not reasons:
-                    continue
-                if not seeding:
-                    try:
-                        send(f"{account.id}: {reasons[0]}", f"De: {m.sender}")
-                    except Exception as e:
-                        log.warning("No se pudo enviar la alerta: %s", e)
-                        continue  # se reintentará en la próxima pasada
-                    sent += 1
-                db.execute("INSERT OR IGNORE INTO alerts_sent(account, msgid) VALUES (?,?)",
-                           (account.id, m.msgid))
-                db.commit()
-        dbm.set_meta(db, seed_key, "1")
-        db.commit()
+            reasons = alert_reasons(s, account, m, starred)
+            if not reasons:
+                continue
+            if not seeding:
+                try:
+                    send(f"{account.id}: {reasons[0]}", f"De: {m.sender}")
+                except Exception as e:
+                    log.warning("No se pudo enviar la alerta: %s", e)
+                    continue  # se reintentará en la próxima pasada
+                sent += 1
+            db.execute("INSERT OR IGNORE INTO alerts_sent(account, msgid) VALUES (?,?)",
+                       (account.id, m.msgid))
+            db.commit()
+    dbm.set_meta(db, seed_key, "1")
+    db.commit()
     return sent
 
 
