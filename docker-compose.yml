@@ -28,12 +28,12 @@ services:
       - "${ROOST_BIND:-127.0.0.1}:${ROOST_PORT:-8080}:8080"
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/style.css', timeout=5)"]
-      interval: 60s
+      # Cada 10 s (vale en Docker Engine 20.10; start_interval necesitaría 25+): tras arrancar
+      # pasa a healthy en unos 10 s. Los fallos del primer minuto (start_period) no cuentan.
+      interval: 10s
       timeout: 10s
       retries: 3
-      # Al arrancar comprueba cada 2 s (Docker Engine 25+): pasa a healthy en segundos, no al minuto.
       start_period: 60s
-      start_interval: 2s
 
   worker:
     <<: *roost

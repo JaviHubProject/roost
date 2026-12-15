@@ -1,11 +1,13 @@
 #!/usr/bin/env bash
 # Actualiza Roost en CT 106 con un solo comando: trae main, reconstruye y espera a que el panel esté sano.
 # Uso (en el CT):  ~/roost/scripts/actualizar.sh
-# Variables opcionales: ROOST_DIR (por defecto ~/roost), ESPERA (segundos, por defecto 60).
+# Variables opcionales: ROOST_DIR (por defecto ~/roost), ESPERA (segundos, por defecto 90).
 set -euo pipefail
 
 ROOST_DIR="${ROOST_DIR:-$HOME/roost}"
-ESPERA="${ESPERA:-60}"
+# 90 s: el healthcheck comprueba cada 10 s y no marca unhealthy hasta pasado el margen de
+# arranque (60 s) más 3 fallos (30 s). Si todo va bien termina en unos 10-15 s.
+ESPERA="${ESPERA:-90}"
 CONTENEDOR="roost-web-1"
 
 # Muestra el error y sale con código distinto de cero.
@@ -38,10 +40,11 @@ docker compose up -d --build || fallo "docker compose up falló"
 # 4. Esperar a que el panel responda (healthcheck del contenedor web).
 echo "Esperando a que $CONTENEDOR esté healthy (máx. ${ESPERA} s)..."
 estado=""
-for ((i = 0; i < ESPERA; i += 2)); do
+limite=$((SECONDS + ESPERA))
+while ((SECONDS < limite)); do
   estado="$(docker inspect -f '{{if .State.Health}}{{.State.Health.Status}}{{else}}sin-healthcheck{{end}}' "$CONTENEDOR" 2>/dev/null || echo "no-existe")"
   [[ "$estado" == "healthy" ]] && break
-  [[ "$estado" == "unhealthy" || "$estado" == "no-existe" ]] && break
+  [[ "$estado" == "unhealthy" || "$estado" == "no-existe" || "$estado" == "sin-healthcheck" ]] && break
   sleep 2
 done
 
