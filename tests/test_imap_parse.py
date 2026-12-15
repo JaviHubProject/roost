@@ -36,8 +36,7 @@ def test_parse_fetch():
         (b'1 (X-GM-THRID 111 X-GM-MSGID 222 X-GM-LABELS ("\\\\Inbox" Compras) UID 7 BODY[HEADER.FIELDS (FROM DATE SUBJECT)] {90}',
          b"From: =?utf-8?q?Tienda_Ejemplo?= <Ventas@Tienda.test>\r\n"
          b"Subject: =?utf-8?q?Tu_pedido_est=C3=A1_en_camino?=\r\n"
-         b"Date: Mon, 14 Dec 2026 10:00:00 +0100\r\n"
-         b"Message-ID: <CA+x=1@mail.tienda.test>\r\n\r\n"),
+         b"Date: Mon, 14 Dec 2026 10:00:00 +0100\r\n\r\n"),
         b")",
     ]
     (m,) = parse_fetch(resp)
@@ -46,7 +45,6 @@ def test_parse_fetch():
     assert m.sender_display == "Tienda Ejemplo <ventas@tienda.test>"
     assert m.subject == "Tu pedido está en camino"
     assert m.user_labels == ["Compras"]
-    assert m.message_id == "CA+x=1@mail.tienda.test"  # sin <>
 
 
 def test_add_and_remove_label_send_gmail_store_commands():

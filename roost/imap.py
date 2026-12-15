@@ -94,7 +94,6 @@ class Message:
     sender_display: str = ""
     subject: str = ""
     date: str = ""  # cabecera Date tal cual
-    message_id: str = ""  # cabecera Message-ID sin <>; solo con with_subject (para buscarlo en la app de Gmail)
 
     @property
     def user_labels(self) -> list[str]:
@@ -124,7 +123,6 @@ def parse_fetch(resp: list) -> list[Message]:
         m.sender_display = f"{name} <{m.sender}>" if name else m.sender
         m.subject = decode_header(hdr.get("Subject", ""))
         m.date = hdr.get("Date", "") or ""
-        m.message_id = (hdr.get("Message-ID", "") or "").strip().strip("<>").strip()
         msgs.append(m)
     return msgs
 
@@ -204,7 +202,7 @@ class GmailImap:
         return self.search("X-GM-RAW", f'"in:inbox newer_than:{int(days)}d"')
 
     def fetch(self, uids: list[bytes], with_subject: bool = False) -> list[Message]:
-        fields = "FROM DATE SUBJECT MESSAGE-ID" if with_subject else "FROM DATE"
+        fields = "FROM DATE SUBJECT" if with_subject else "FROM DATE"
         out = []
         for i in range(0, len(uids), FETCH_BATCH):
             chunk = b",".join(uids[i:i + FETCH_BATCH])

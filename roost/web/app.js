@@ -22,15 +22,6 @@ document.addEventListener("toggle", (ev) => {
 document.addEventListener("click", (ev) => {
   if (!ev.target.closest("details.dd")) document.querySelectorAll("details.dd[open]").forEach((o) => { o.open = false; });
 });
-// «Abrir en Gmail» en Android: se pide a la app de Gmail que busque el correo (data-app, un enlace
-// intent: con el enlace web como alternativa si la app no lo acepta). En el resto, el enlace web.
-const ANDROID = /Android/i.test(navigator.userAgent);
-document.addEventListener("click", (ev) => {
-  const a = ANDROID && ev.target.closest("a[data-app]");
-  if (!a) return;
-  ev.preventDefault(); // un intent: en pestaña nueva no siempre llega a la app
-  location.href = a.dataset.app;
-}, true);
 document.addEventListener("keydown", (ev) => {
   if (ev.key !== "Escape") return;
   const open = document.querySelector("details.dd[open]");
