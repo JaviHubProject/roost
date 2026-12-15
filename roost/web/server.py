@@ -22,7 +22,7 @@ from roost.accounts import AccountError, add_account, normalize_app_password, se
 from roost.classify import validate_label
 from roost.config import Account, ConfigError, Settings, load_rules
 from roost.jobs import default_opener, to_utc_iso
-from roost.review import ReviewError, add_sender_rule, reclassify, target_labels
+from roost.review import MAX_MOVE, ReviewError, add_sender_rule, move, reclassify, target_labels
 from roost.vault import Vault, verify_password
 from roost.web import live, stats
 from roost.web.auth import Sessions, Throttle, ip_allowed
@@ -30,7 +30,9 @@ from roost.web.auth import Sessions, Throttle, ip_allowed
 log = logging.getLogger("roost.web")
 COOKIE = "roost_session"
 MAX_SUBJECTS = 100
-MAX_BODY = 4096
+DEFAULT_PERIOD = "24h"  # lo que se ve al entrar: lo más ligero; el resto de periodos se precarga
+ORDERS = (("cantidad", "Cantidad"), ("carpetas", "Carpetas"))
+MAX_BODY = 16384  # holgado para mover hasta MAX_MOVE correos de una vez
 SOURCES = {"manual": "manual", "learned": "aprendida"}
 
 SECURITY_HEADERS = {
@@ -133,13 +135,76 @@ def retry_box(text: str, href: str, hint: str = "") -> str:
             f"<a class='button' href='{e(href)}'>Reintentar</a></div>")
 
 
+def _label_href(account: str, label: str, period: str) -> str:
+    return "/label?" + urlencode({"account": account, "label": label, "period": period})
+
+
+def _pinned_first(by_label, pinned: str):
+    """«Por revisar» (`pinned`) va siempre arriba, sea cual sea el orden."""
+    return [r for r in by_label if r[0] == pinned] + [r for r in by_label if r[0] != pinned]
+
+
+def label_table(account: str, by_label, period: str, pinned: str = "") -> str:
+    """Etiquetas por cantidad (de más a menos), con «Por revisar» arriba."""
+    rows = _pinned_first(by_label, pinned)
+    top = max(n for _, n in rows)
+    return "<table>" + "".join(
+        f"<tr{" class='pin'" if lab == pinned else ''}><td><a href='{e(_label_href(account, lab, period))}'>"
+        f"{e(lab)}</a></td><td class='num'>{n}</td>"
+        f"<td class='bar'><meter min='0' max='{top}' value='{n}'></meter></td></tr>"
+        for lab, n in rows) + "</table>"
+
+
+def label_tree(account: str, by_label, period: str, pinned: str = "") -> str:
+    """Etiquetas por carpetas, como en Gmail: «Padre/Hija» va dentro de «Padre», en un desplegable
+    (<details>, sin JavaScript). Orden alfabético; «Por revisar» arriba. Una carpeta muestra la suma
+    de la suya y sus subcarpetas (un correo con dos etiquetas cuenta en las dos)."""
+    own = dict(by_label)
+    root: dict = {}
+    for lab in own:
+        if lab == pinned:
+            continue
+        node = root
+        for part in lab.split("/"):
+            node = node.setdefault(part, {})
+
+    def total(path: str, node: dict) -> int:
+        return own.get(path, 0) + sum(total(f"{path}/{k}", v) for k, v in node.items())
+
+    top = max([total(k, v) for k, v in root.items()] + [own.get(pinned, 0), 1])
+
+    def row(path: str, name: str, n: int, folder: bool) -> str:
+        label = (f"<a href='{e(_label_href(account, path, period))}'>{e(name)}</a>" if path in own
+                 else f"<span>{e(name)}</span>")
+        num = (f"<span class='num sum' title='Esta carpeta y sus subcarpetas'>{n}</span>" if folder
+               else f"<span class='num'>{n}</span>")
+        return f"<span class='tn'>{label}</span>{num}<meter min='0' max='{top}' value='{n}'></meter>"
+
+    def items(prefix: str, node: dict) -> str:
+        out = []
+        for name in sorted(node, key=str.lower):
+            path = f"{prefix}/{name}" if prefix else name
+            kids = node[name]
+            if kids:
+                out.append(f"<li><details><summary class='trow'>{row(path, name, total(path, kids), True)}</summary>"
+                           f"<ul>{items(path, kids)}</ul></details></li>")
+            else:
+                out.append(f"<li><div class='trow'>{row(path, name, own.get(path, 0), False)}</div></li>")
+        return "".join(out)
+
+    pin = (f"<li class='pin'><div class='trow'>{row(pinned, pinned, own[pinned], False)}</div></li>"
+           if pinned in own else "")
+    return f"<ul class='tree'>{pin}{items('', root)}</ul>"
+
+
 class App:
-    def __init__(self, settings_loader, opener_factory=None):
+    def __init__(self, settings_loader, opener_factory=None, prefetch=True):
         self.load_settings = settings_loader
         self.opener_factory = opener_factory or (lambda vault: default_opener(vault, timeout=live.IMAP_TIMEOUT))
         self.deadline = live.DEADLINE_SECONDS  # lo más que una página espera a Gmail
         self.throttle = Throttle()
         self.live = live.LiveStats()
+        self.prefetch = prefetch  # precargar el resto de periodos al abrir Estadísticas
 
     def context(self):
         s: Settings = self.load_settings()
@@ -199,10 +264,13 @@ def make_handler(app: App):
             return c[COOKIE].value if COOKIE in c else None
 
         def form(self) -> dict:
+            """Primer valor de cada campo. Todos los valores (casillas repetidas) quedan en self.form_all."""
+            self.form_all: dict[str, list[str]] = {}
             n = int(self.headers.get("Content-Length") or 0)
             if n > MAX_BODY:
                 return {}
-            return {k: v[0] for k, v in parse_qs(self.rfile.read(n).decode(errors="replace")).items()}
+            self.form_all = parse_qs(self.rfile.read(n).decode(errors="replace"))
+            return {k: v[0] for k, v in self.form_all.items()}
 
         def guard(self):
             """Devuelve (settings, vault, sessions, nonce) o None si ya respondió."""
@@ -296,12 +364,46 @@ def make_handler(app: App):
                 if not sess.check_csrf(nonce, f.get("csrf")):
                     return self.send(403, "CSRF", "text/plain; charset=utf-8")
                 return self.review_post(s, vault, f)
+            if path == "/move":
+                if not nonce:
+                    return self.redirect("/login")
+                if not sess.check_csrf(nonce, f.get("csrf")):
+                    return self.send(403, "CSRF", "text/plain; charset=utf-8")
+                return self.move_post(s, vault, f, self.form_all.get("m", []))
             self.send(404, "No encontrado", "text/plain; charset=utf-8")
+
+        def move_post(self, s: Settings, vault, f: dict, picked: list[str]):
+            """Cambia de etiqueta los correos marcados en la lista de una etiqueta y vuelve a ella."""
+            period = f.get("period", DEFAULT_PERIOD)
+            period = period if period in stats.PERIOD_KEYS else DEFAULT_PERIOD
+            from_label, label = f.get("from", ""), f.get("label", "")
+            back = {"account": f.get("account", ""), "label": from_label, "period": period}
+            try:
+                acc = s.account(f.get("account", ""))
+            except Exception:
+                return self.redirect("/")
+            items = [tuple(v.split(":", 1)) for v in picked if ":" in v]
+            db = dbm.connect(s.db_path)
+            try:
+                msgs = move(s, acc, app.opener_factory(vault), db, items, from_label, label)
+                back["movidos"], back["a"] = len(msgs), label
+                if f.get("regla") == "1":
+                    back["reglas"] = sum(add_sender_rule(s, acc.id, m.sender, label)
+                                         for m in {m.sender: m for m in msgs if m.sender}.values())
+                app.live.forget(acc.id)
+            except ReviewError as ex:
+                back["aviso"] = str(ex)
+            except Exception as ex:
+                log.error("Mover correos en %s: %s", acc.id, ex)
+                back["aviso"] = "No se pudo cambiar la etiqueta en Gmail. Inténtalo de nuevo."
+            finally:
+                db.close()
+            return self.redirect("/label?" + urlencode(back))
 
         def review_post(self, s: Settings, vault, f: dict):
             """Clasifica a mano un correo de «Por revisar» y vuelve a la lista con el resultado."""
-            period = f.get("period", "30d")
-            period = period if period in stats.PERIOD_KEYS else "30d"
+            period = f.get("period", DEFAULT_PERIOD)
+            period = period if period in stats.PERIOD_KEYS else DEFAULT_PERIOD
             label = f.get("label", "")
             back = {"account": f.get("account", ""), "label": s.fallback_label, "period": period}
             try:
@@ -379,14 +481,18 @@ def make_handler(app: App):
                         "<button>Entrar</button></form></div>")
 
         def stats_page(self, s: Settings, vault, q):
-            period = q.get("period", ["30d"])[0]
-            period = period if period in stats.PERIOD_KEYS else "30d"
+            period = q.get("period", [DEFAULT_PERIOD])[0]
+            period = period if period in stats.PERIOD_KEYS else DEFAULT_PERIOD
             accounts = [a.id for a in s.accounts]
             account = q.get("account", [""])[0]
             account = account if account in accounts else ""
             shown = [a for a in s.accounts if not account or a.id == account]
-            counts = app.live.get(shown, period, stats.period_start(period, s.tz), app.opener_factory(vault),
-                                  deadline=app.deadline)
+            order = q.get("orden", [""])[0]
+            order = order if order in dict(ORDERS) else ORDERS[0][0]
+            opener = app.opener_factory(vault)
+            counts = app.live.get(shown, period, stats.period_start(period, s.tz), opener, deadline=app.deadline)
+            if app.prefetch:  # el resto de periodos de todas las cuentas, para que cambiar de filtro sea inmediato
+                app.live.prefetch(s.accounts, {k: stats.period_start(k, s.tz) for k, _ in stats.PERIODS}, opener)
             db = dbm.connect(s.db_path)
             try:
                 d = stats.query(db, period, s.tz, account)
@@ -394,7 +500,9 @@ def make_handler(app: App):
                 db.close()
 
             def link(**kw):
-                p = {"period": period, "account": account, **kw}
+                p = {"period": period, "account": account, "orden": order, **kw}
+                if p["orden"] == ORDERS[0][0]:
+                    p["orden"] = ""  # el orden por defecto no ensucia la URL
                 return "/?" + urlencode({k: v for k, v in p.items() if v})
 
             def when(dt):
@@ -405,6 +513,8 @@ def make_handler(app: App):
             accp = f"<span class='lbl'>Cuenta</span><a class='{'' if account else 'on'}' href='{e(link(account=''))}'>Todas</a>" + "".join(
                 f"<a class='{'on' if a == account else ''}' href='{e(link(account=a))}'>{e(a)}</a>"
                 for a in accounts)
+            orderp = "<span class='lbl'>Orden</span>" + "".join(
+                f"<a class='{'on' if k == order else ''}' href='{e(link(orden=k))}'>{e(n)}</a>" for k, n in ORDERS)
             ok = [c for c in counts if c.total is not None and not c.error]
             total = sum(c.total for c in ok) if ok else "—"
             tiles = f"<div class='tile total'><span>Total con etiqueta</span><b>{total}</b></div>" + "".join(
@@ -431,13 +541,8 @@ def make_handler(app: App):
                 if not c.by_label:
                     blocks.append(f"<div class='card'>{head}<p>Sin correos etiquetados en este periodo.</p></div>")
                     continue
-                top = c.by_label[0][1]
-                trs = "".join(
-                    f"<tr><td><a href='{e('/label?' + urlencode({'account': c.account, 'label': lab, 'period': period}))}'>"
-                    f"{e(lab)}</a></td><td class='num'>{n}</td>"
-                    f"<td class='bar'><meter min='0' max='{top}' value='{n}'></meter></td></tr>"
-                    for lab, n in c.by_label)
-                blocks.append(f"<div class='card'>{head}<table>{trs}</table></div>")
+                render = label_tree if order == "carpetas" else label_table
+                blocks.append(f"<div class='card'>{head}{render(c.account, c.by_label, period, s.fallback_label)}</div>")
             # Actividad propia de Roost (data/roost.db): lo que ha etiquetado o etiquetaría.
             cols = [a.id for a in shown]
             series = "".join(
@@ -461,12 +566,12 @@ def make_handler(app: App):
             mode = ("<span class='mode apply' title='Roost añade etiquetas en Gmail'>Modo apply</span>" if s.apply
                     else "<span class='mode sim' title='Roost no cambia nada en Gmail'>Modo simulación</span>")
             body = (f"<div class='title'><h1>Estadísticas</h1>{mode}</div><div class='filters'><div class='pills'>{pills}</div>"
-                    f"<div class='pills'>{accp}</div></div>"
+                    f"<div class='pills'>{accp}</div><div class='pills'>{orderp}</div></div>"
                     f"{retry}{fetched}<div class='tiles'>{tiles}</div>"
                     f"<div class='grid'>{''.join(blocks) or '<p>No hay cuentas configuradas.</p>'}</div>"
                     f"{roost_card}")
             datos = {
-                "periodo": period, "cuenta": account or None, "total": total if ok else None,
+                "periodo": period, "cuenta": account or None, "orden": order, "total": total if ok else None,
                 "cuentas": [{"cuenta": c.account, "total": c.total, "leido": c.fetched_at.isoformat(timespec="seconds"),
                              "etiquetas": [{"etiqueta": lab, "correos": n} for lab, n in c.by_label],
                              "error": c.error or None, "tiempo_agotado": c.timed_out} for c in counts],
@@ -480,8 +585,8 @@ def make_handler(app: App):
         def label_args(s: Settings, q):
             """(cuenta, etiqueta, periodo) de la consulta; la cuenta es None si no es válida."""
             label = q.get("label", [""])[0][:200]
-            period = q.get("period", ["30d"])[0]
-            period = period if period in stats.PERIOD_KEYS else "30d"
+            period = q.get("period", [DEFAULT_PERIOD])[0]
+            period = period if period in stats.PERIOD_KEYS else DEFAULT_PERIOD
             try:
                 acc = s.account(q.get("account", [""])[0])
                 validate_label(label)
@@ -499,6 +604,13 @@ def make_handler(app: App):
                 rule = {"nueva": f" Regla creada: los próximos correos de ese remitente irán a «{done}».",
                         "ya": " Ya había una regla manual para ese remitente; no se ha cambiado."}.get(q.get("regla", [""])[0], "")
                 notice = f"<p class='msg ok' role='status'>Correo clasificado en «{e(done)}».{e(rule)}</p>"
+            if (moved := q.get("movidos", [""])[0]).isdigit() and (to := q.get("a", [""])[0]):
+                n, rules = int(moved), q.get("reglas", [""])[0]
+                text = f"{n} correo{'s' if n != 1 else ''} movido{'s' if n != 1 else ''} a «{to}»."
+                if rules.isdigit():
+                    text += (f" Reglas nuevas: {rules}; los próximos de esos remitentes irán a «{to}»." if int(rules)
+                             else " Esos remitentes ya tenían regla manual; no se ha cambiado.")
+                notice = f"<p class='msg ok' role='status'>{e(text)}</p>"
             if warn := q.get("aviso", [""])[0]:
                 notice += f"<p class='msg error' role='alert'>{e(warn[:300])}</p>"
             self.loading(label, csrf, "/api/asuntos?" + query, before=back + notice)
@@ -521,7 +633,7 @@ def make_handler(app: App):
                     crit = ["SINCE", start.strftime("%d-%b-%Y")] if start else ["ALL"]
                     uids = g.search(*crit)
                     msgs = g.fetch(uids[-MAX_SUBJECTS:], with_subject=True)
-                    return len(uids), msgs, (target_labels(s, g.list_labels()) if review else [])
+                    return len(uids), msgs, (target_labels(s, g.list_labels()) if csrf else [])
 
             fut = live.in_background(read)
             wait([fut], timeout=app.deadline)
@@ -564,9 +676,30 @@ def make_handler(app: App):
                         f"<span class='track' aria-hidden='true'></span><span>Crear regla para este remitente</span></label>"
                         f"<button class='glass-btn'>Clasificar</button></form></article>")
 
+            movable = bool(csrf) and not review and bool(msgs)
+            pick = (lambda m: f"<td class='pick'><input type='checkbox' name='m' value='{e(m.uid)}:{e(m.msgid)}' "
+                              f"form='mover' aria-label='Seleccionar: {e(m.subject or '(sin asunto)')}'></td>") if movable \
+                else (lambda m: "")
             rows = "".join(
-                f"<tr><td class='date'>{e(_fmt(m.date, s))}</td><td class='from'>{e(m.sender_display)}</td>"
+                f"<tr>{pick(m)}<td class='date'>{e(_fmt(m.date, s))}</td><td class='from'>{e(m.sender_display)}</td>"
                 f"<td class='subject'>{e(m.subject or '(sin asunto)')}</td></tr>" for m in msgs)
+            head_pick = ("<th class='pick'><input type='checkbox' data-todos='m' aria-label='Seleccionar todos'></th>"
+                         if movable else "")
+            bulk = ""
+            if movable:
+                targets = [c for c in choices if c != label]
+                opts = "<option value='' selected disabled>Mover a…</option>" + "".join(
+                    f"<option value='{e(c)}'>{e(c)}</option>" for c in targets)
+                fields = "".join(f"<input type='hidden' name='{k}' value='{e(v)}'>" for k, v in (
+                    ("csrf", csrf), ("account", acc.id), ("from", label), ("period", period)))
+                bulk = (f"<form id='mover' class='bulk' method='post' action='/move'>{fields}"
+                        f"<span class='glass-select'><select name='label' required "
+                        f"aria-label='Etiqueta nueva para los correos marcados'>{opts}</select></span>"
+                        f"<label class='switch'><input type='checkbox' name='regla' value='1'>"
+                        f"<span class='track' aria-hidden='true'></span><span>Crear regla para esos remitentes</span></label>"
+                        f"<button class='glass-btn'>Cambiar etiqueta</button>"
+                        f"<p class='note'>Marca los correos: se les pone la etiqueta elegida y se les quita "
+                        f"«{e(label)}».</p></form>")
             pills = "".join(
                 f"<a class='{'on' if k == period else ''}' "
                 f"href='{e('/label?' + urlencode({'account': acc.id, 'label': label, 'period': k}))}'>{e(n)}</a>"
@@ -578,7 +711,7 @@ def make_handler(app: App):
                     f"<p class='note'>{e(acc.id)} · {e(dict(stats.PERIODS)[period])} · "
                     f"mostrando {len(msgs)} de {total} (leído ahora de Gmail, no se guarda)</p>"
                     + (self.review_list(msgs, choices, review_card) if review else
-                       f"<div class='card'><div class='scroll'><table class='stack subjects'><tr><th>Fecha</th>"
+                       f"<div class='card'>{bulk}<div class='scroll'><table class='stack subjects'><tr>{head_pick}<th>Fecha</th>"
                        f"<th>Remitente</th><th>Asunto</th></tr>{rows}</table></div></div>")), datos
 
         @staticmethod

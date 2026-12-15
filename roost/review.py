@@ -26,45 +26,68 @@ def target_labels(s: Settings, labels: list[str]) -> list[str]:
     return sorted({lab for lab in labels if is_learnable_label(lab, [s.fallback_label])}, key=str.lower)
 
 
+MAX_MOVE = 100  # correos como mucho por envío (los que muestra una lista del panel)
+
+
 def reclassify(s: Settings, account: Account, opener: Opener, db, uid: str, msgid: str, label: str):
     """Pone `label` al correo `uid` de «Por revisar» y le quita «Por revisar». Devuelve el mensaje.
-    `msgid` (X-GM-MSGID/Message-ID que vio la página) evita tocar otro correo si los UID cambiaron."""
+    `msgid` (X-GM-MSGID que vio la página) evita tocar otro correo si los UID cambiaron."""
     if not s.fallback_label:
         raise ReviewError("No hay etiqueta «Por revisar» configurada (fallback_label).")
-    if not uid.isdigit():
+    return move(s, account, opener, db, [(uid, msgid)], s.fallback_label, label)[0]
+
+
+def move(s: Settings, account: Account, opener: Opener, db, items: list[tuple[str, str]],
+         from_label: str, label: str) -> list:
+    """Cambia de etiqueta los correos `items` [(uid, msgid)] de `from_label`: les pone `label` y
+    les quita `from_label`. Devuelve los mensajes. Antes de tocar nada comprueba que todos siguen
+    en `from_label` y son los mismos que vio la página (msgid); si alguno no, no cambia ninguno."""
+    if not items:
+        raise ReviewError("Elige al menos un correo.")
+    if len(items) > MAX_MOVE:
+        raise ReviewError(f"Como mucho {MAX_MOVE} correos a la vez.")
+    if any(not uid.isdigit() for uid, _ in items):
         raise ReviewError("Correo no válido.")
     try:
         validate_label(label)
+        validate_label(from_label)
     except ValueError as ex:
         raise ReviewError(f"Etiqueta no válida: {ex}") from ex
-    if not is_learnable_label(label, [s.fallback_label]):
+    if not is_learnable_label(label, [s.fallback_label]) or label == from_label:
         raise ReviewError("Esa etiqueta no se puede elegir.")
+    if not is_learnable_label(from_label):
+        raise ReviewError("Desde esa etiqueta no se puede mover.")
     with opener(account) as g:
         if label not in target_labels(s, g.list_labels()):
             raise ReviewError(f"La etiqueta «{label}» no existe en Gmail.")
-        if not g.select(s.fallback_label, readonly=False):
-            raise ReviewError(f"No existe la etiqueta «{s.fallback_label}» en Gmail.")
-        found = g.fetch([uid.encode()])
-        if not found:
-            raise ReviewError("Ese correo ya no está en «Por revisar».")
-        m = found[0]
-        if (m.msgid or "") != msgid:
-            raise ReviewError("El correo ha cambiado desde que se cargó la página. Recárgala.")
-        if not m.msgid:
-            raise ReviewError("Gmail no identifica este correo; clasifícalo desde Gmail.")
+        if not g.select(from_label, readonly=True):
+            raise ReviewError(f"No existe la etiqueta «{from_label}» en Gmail.")
+        found = {m.uid: m for m in g.fetch([uid.encode() for uid, _ in items])}
+        msgs = []
+        for uid, msgid in items:
+            m = found.get(uid)
+            if m is None:
+                raise ReviewError(f"Ese correo ya no está en «{from_label}». Recarga la página."
+                                  if len(items) == 1 else
+                                  f"Algún correo ya no está en «{from_label}». Recarga la página.")
+            if (m.msgid or "") != msgid:
+                raise ReviewError("El correo ha cambiado desde que se cargó la página. Recárgala.")
+            if not m.msgid:
+                raise ReviewError("Gmail no identifica este correo; muévelo desde Gmail.")
+            msgs.append(m)
         # Gmail no quita por IMAP la etiqueta de la carpeta abierta (responde OK y no hace nada):
-        # las etiquetas se cambian desde «Todos», localizando el correo por su X-GM-MSGID.
+        # las etiquetas se cambian desde «Todos», localizando cada correo por su X-GM-MSGID.
         if not g.select_all_mail(readonly=False):
             raise ReviewError("No se pudo abrir «Todos» en Gmail.")
-        uids = g.search("X-GM-MSGID", m.msgid)
-        if not uids:
-            raise ReviewError("Ese correo ya no está en Gmail.")
-        g.add_label(uids[0], label)
-        g.remove_label(uids[0], s.fallback_label)
-    if m.msgid:
-        dbm.record(db, account.id, m.msgid, to_utc_iso(m.date), m.sender, label, "manual", 1)
-        db.commit()
-    return m
+        for m in msgs:
+            uids = g.search("X-GM-MSGID", m.msgid)
+            if not uids:
+                raise ReviewError("Algún correo ya no está en Gmail. Recarga la página.")
+            g.add_label(uids[0], label)
+            g.remove_label(uids[0], from_label)
+            dbm.record(db, account.id, m.msgid, to_utc_iso(m.date), m.sender, label, "manual", 1)
+    db.commit()
+    return msgs
 
 
 def add_sender_rule(s: Settings, account_id: str, sender: str, label: str) -> bool:

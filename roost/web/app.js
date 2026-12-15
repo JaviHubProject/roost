@@ -4,6 +4,21 @@
 // (data-timeout, en segundos) se cambia la animación por el aviso con el botón Reintentar.
 "use strict";
 
+// Lista de una etiqueta: «Seleccionar todos» y tocar una fila para marcarla (más cómodo en el móvil).
+// Delegado en document porque la tabla llega después, por fetch.
+document.addEventListener("change", (ev) => {
+  const todos = ev.target.closest("input[data-todos]");
+  if (!todos) return;
+  document.querySelectorAll("input[type=checkbox][name='" + todos.dataset.todos + "'][form]")
+    .forEach((c) => { c.checked = todos.checked; });
+});
+document.addEventListener("click", (ev) => {
+  const fila = ev.target.closest("table.subjects tr");
+  if (!fila || ev.target.closest("a, input, label, button, select")) return;
+  const casilla = fila.querySelector("td.pick input[type=checkbox]");
+  if (casilla) casilla.checked = !casilla.checked;
+});
+
 (function () {
   const main = document.getElementById("contenido");
   if (!main || !main.dataset.api) return;

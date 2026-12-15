@@ -272,6 +272,38 @@ form.review{display:grid;grid-template-columns:1fr auto;gap:10px;align-items:cen
 form.review .switch{grid-column:1/-1}
 form.review button{min-height:42px;padding:9px 20px}
 
+/* Estadísticas por carpetas (label_tree en server.py): desplegables <details> como en Gmail */
+.tree,.tree ul{list-style:none;margin:0;padding:0}
+.tree ul{margin-left:9px;padding-left:12px;border-left:1px solid var(--line2)}
+.trow{display:grid;grid-template-columns:14px minmax(0,1fr) auto 38%;align-items:center;gap:10px;padding:10px 10px 10px 4px;border-bottom:1px solid var(--line);font-size:.92rem}
+.trow::before{content:""}
+summary.trow{cursor:pointer;list-style:none;border-radius:10px}
+summary.trow::-webkit-details-marker{display:none}
+summary.trow::before{width:7px;height:7px;justify-self:center;border-right:2px solid var(--mut);border-bottom:2px solid var(--mut);transform:rotate(-45deg);transition:transform .2s}
+details[open]>summary.trow::before{transform:rotate(45deg)}
+summary.trow:hover,div.trow:hover{background:rgba(255,255,255,.035)}
+.tree li:last-child>.trow,.tree li:last-child>details:not([open])>.trow{border-bottom:0}
+.tn{min-width:0;overflow-wrap:anywhere}
+.tn a{text-decoration:none;font-weight:600}
+.tn a:hover{text-decoration:underline}
+.tn span{font-weight:700;color:var(--txt)}
+.trow .num{text-align:right;font-variant-numeric:tabular-nums;font-weight:900;font-style:italic}
+.trow .num.sum{color:var(--mut)}
+/* «Por revisar», siempre arriba */
+tr.pin td,.tree .pin>.trow{background:rgba(127,176,255,.07)}
+tr.pin td:first-child,.tree .pin>.trow{box-shadow:inset 3px 0 0 var(--acc)}
+.tree .pin{margin-bottom:6px}
+
+/* Lista de una etiqueta: marcar correos y cambiarles la etiqueta (form#mover, move_post en server.py) */
+form.bulk{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:10px;align-items:center;margin:0 0 14px;padding-bottom:14px;border-bottom:1px solid var(--line)}
+form.bulk .switch{grid-column:1/-1}
+form.bulk .note{grid-column:1/-1;margin:0}
+form.bulk button{min-height:42px;padding:9px 20px}
+th.pick,td.pick{width:1%;padding-right:2px}
+td.pick input,th.pick input{width:18px;height:18px;margin:0;cursor:pointer;display:block}
+table.subjects tr:has(td.pick){cursor:pointer}
+table.subjects tr:has(td.pick input:checked) td{background:rgba(127,176,255,.09)}
+
 /* Sin backdrop-filter: cristal más opaco para que el texto siga legible */
 @supports not ((backdrop-filter:blur(1px)) or (-webkit-backdrop-filter:blur(1px))){
   header,nav,.card,.tile,.pills,.msg,.glass{background:var(--sheen),rgba(22,29,46,.92)}}
@@ -317,6 +349,12 @@ form.review button{min-height:42px;padding:9px 20px}
   table.subjects td.subject{grid-column:1/-1;order:-1;font-weight:600}
   table.subjects td.from{color:var(--mut);font-size:.84rem;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
   table.subjects td.date{font-size:.8rem;text-align:right}
+  table.subjects tr:has(td.pick){grid-template-columns:auto minmax(0,1fr) auto}
+  table.subjects td.pick{grid-row:1/span 2;align-self:center;padding-right:8px}
+  table.subjects tr:has(td.pick) td.subject{grid-column:2/-1}
+  .trow{grid-template-columns:14px minmax(0,1fr) auto 26%;padding:9px 4px}
+  form.bulk{grid-template-columns:1fr}
+  form.bulk button{width:100%;min-height:46px}
   table.rules td.value{grid-column:1/-1}
   table.rules td.label{grid-column:1/-1}
   .review-item{padding:15px;border-radius:20px}

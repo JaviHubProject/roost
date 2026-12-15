@@ -87,6 +87,7 @@ class LiveStats:
         self.ttl = ttl
         self._cache: dict[tuple[str, str], tuple[float, LiveCounts]] = {}
         self._inflight: dict[tuple[str, str], Future] = {}
+        self._prefetching: set[str] = set()  # cuentas con una precarga en marcha
         self._lock = threading.Lock()
 
     def get(self, accounts, period: str, start: datetime | None, opener,
@@ -116,6 +117,43 @@ class LiveStats:
                 found[aid] = (fut.result() if fut.done() else
                               LiveCounts(aid, datetime.now(timezone.utc), error=timeout_error(deadline), timed_out=True))
         return [found[a.id] for a in accounts]
+
+    def prefetch(self, accounts, periods: dict, opener) -> list[threading.Thread]:
+        """Precarga en segundo plano los periodos que no están en caché, para que al cambiar de
+        filtro los datos salgan al momento. `periods`: {periodo: inicio}. Un hilo por cuenta que
+        los consulta de uno en uno (no abre varias conexiones a la vez a la misma cuenta) y se
+        salta los que ya estén en caché o en curso. Si esa cuenta ya tiene una precarga en marcha,
+        no lanza otra. Devuelve los hilos lanzados (para las pruebas)."""
+        threads = []
+        for a in accounts:
+            with self._lock:
+                if a.id in self._prefetching:
+                    continue
+                self._prefetching.add(a.id)
+            t = threading.Thread(target=self._prefetch_account, args=(a, dict(periods), opener), daemon=True)
+            t.start()
+            threads.append(t)
+        return threads
+
+    def _prefetch_account(self, a, periods: dict, opener) -> None:
+        try:
+            for period, start in periods.items():
+                key = (a.id, period)
+                with self._lock:
+                    hit = self._cache.get(key)
+                    if (hit and _clock() - hit[0] < self.ttl) or key in self._inflight:
+                        continue
+                    fut: Future = Future()
+                    self._inflight[key] = fut  # una página que lo pida ahora espera a este
+                try:
+                    fut.set_result(self._work(a, period, start, opener))
+                except BaseException as ex:  # noqa: BLE001 - _work ya registra sus errores
+                    with self._lock:
+                        self._inflight.pop(key, None)
+                    fut.set_exception(ex)
+        finally:
+            with self._lock:
+                self._prefetching.discard(a.id)
 
     def forget(self, account_id: str) -> None:
         """Olvida lo guardado de una cuenta (p. ej. tras clasificar a mano): la próxima carga lee Gmail."""

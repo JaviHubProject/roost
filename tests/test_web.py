@@ -100,7 +100,7 @@ def env(tmp_path):
             raise OSError("sin red")
         return gmail
 
-    app = App(loader, opener_factory=lambda vault: opener)
+    app = App(loader, opener_factory=lambda vault: opener, prefetch=False)  # la precarga, en su propia prueba
     state["app"] = app
     state["gmail"] = gmail
     httpd = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(app))
@@ -937,3 +937,169 @@ def test_reduced_transparency_and_motion():
     assert "animation:none!important" in rm and "transition:none!important" in rm
     assert "backdrop-filter:var(--blur)" in css and "-webkit-backdrop-filter:var(--blur)" in css
     assert "@supports not" in css
+
+
+# ---------- Orden por carpetas, «Por revisar» arriba, 24 h por defecto, precarga ----------
+
+def test_label_table_and_tree_pin_review_on_top():
+    from roost.web.server import label_table, label_tree
+    by_label = [("Ocio/Apps", 50), ("Finanzas/Bancos", 9), ("Finanzas", 2), ("Por revisar", 3),
+                ("Finanzas/Bancos/PayPal", 4), ("Compras", 7)]
+    table = label_table("uno", by_label, "24h", "Por revisar")
+    assert table.index("Por revisar") < table.index("Ocio/Apps")  # arriba aunque tenga menos
+    assert "<tr class='pin'>" in table
+    tree = label_tree("uno", by_label, "24h", "Por revisar")
+    assert tree.index("Por revisar") < tree.index("Compras") < tree.index("Finanzas") < tree.index("Ocio")
+    # «Finanzas» es carpeta: suma la suya y las de dentro (2 + 9 + 4) y lleva desplegable.
+    assert "<summary class='trow'><span class='tn'><a href='/label?account=uno&amp;label=Finanzas&amp;period=24h'>" \
+           "Finanzas</a></span><span class='num sum' title='Esta carpeta y sus subcarpetas'>15</span>" in tree
+    # «Ocio» no existe como etiqueta: sin enlace, pero agrupa a «Ocio/Apps».
+    assert "<span class='tn'><span>Ocio</span></span>" in tree
+    assert "label=Finanzas%2FBancos%2FPayPal" in tree and ">PayPal</a>" in tree
+    assert tree.count("<details>") == 3  # Finanzas, Finanzas/Bancos y Ocio
+
+
+def test_stats_default_24h_and_order_pills(env):
+    c, state, _ = env
+    c.login()
+    _, body = c.view("/")
+    assert c.last_json["datos"]["periodo"] == "24h" and c.last_json["datos"]["orden"] == "cantidad"
+    assert "<a class='on' href='/?period=24h'>24 horas</a>" in body
+    assert "<span class='lbl'>Orden</span><a class='on' href='/?period=24h'>Cantidad</a>" in body
+    assert "<a class='' href='/?period=24h&amp;orden=carpetas'>Carpetas</a>" in body
+    _, body = c.view("/?period=7d&orden=carpetas")
+    assert "<ul class='tree'>" in body and c.last_json["datos"]["orden"] == "carpetas"
+    assert "href='/?period=30d&amp;orden=carpetas'" in body  # el orden se mantiene al cambiar de periodo
+
+
+def test_prefetch_loads_every_period_with_one_connection_at_a_time():
+    from roost.config import Account
+    opened, active, peak = [], [0], [0]
+    lock = threading.Lock()
+    g = FakeGmail([msg(1, "a@x.test", labels=("Compras",))])
+
+    class Conn:
+        def __enter__(self):
+            with lock:
+                active[0] += 1
+                peak[0] = max(peak[0], active[0])
+            opened.append(1)
+            return g
+
+        def __exit__(self, *a):
+            with lock:
+                active[0] -= 1
+
+    ls = live.LiveStats()
+    acc = Account("uno", "uno@example.test")
+    periods = {k: None for k, _ in stats.PERIODS}
+    for t in ls.prefetch([acc], periods, lambda a: Conn()):
+        t.join(5)
+    assert len(opened) == len(periods) and peak[0] == 1
+
+    before = len(opened)
+    for t in ls.prefetch([acc], periods, lambda a: Conn()):
+        t.join(5)
+    assert len(opened) == before  # todo en caché: no vuelve a Gmail
+    got = ls.get([acc], "7d", None, lambda a: Conn())
+    assert got[0].by_label == [("Compras", 1)] and len(opened) == before
+
+
+def test_stats_page_starts_prefetch(env):
+    c, state, _ = env
+    state["app"].prefetch = True
+    c.login()
+    c.view("/?period=24h")
+    deadline = datetime.now().timestamp() + 5
+    while datetime.now().timestamp() < deadline and state["opens"] < len(stats.PERIODS):
+        threading.Event().wait(0.05)
+    assert state["opens"] == len(stats.PERIODS)  # 24 h para la página + los otros 5 de fondo
+    opens = state["opens"]
+    c.view("/?period=year")
+    assert state["opens"] == opens  # ya precargado: sale de la caché
+
+
+# ---------- Cambiar la etiqueta de los correos marcados ----------
+
+@pytest.fixture
+def casa(env):
+    c, state, v = env
+    g = state["gmail"]
+    now = datetime.now(timezone.utc).strftime("%a, %d %b %Y %H:%M:%S +0000")
+    for uid, sender in ((5, "info@robot.test"), (6, "news@sensor.test"), (9, "otro@casa.test")):
+        g.messages[str(uid)] = msg(uid, sender, labels=("\\Inbox", "Casa/Domótica"), date=now)
+    c.login()
+    return c, state, g
+
+
+def _move_form(c, g, uids, label="Compras", **extra):
+    _, body = c.view("/label?" + urlencode({"account": "uno", "label": "Casa/Domótica", "period": "7d"}))
+    token = _token(body)
+    return [("csrf", token), ("account", "uno"), ("from", "Casa/Domótica"), ("period", "7d"), ("label", label),
+            *[("m", f"{u}:{g.messages[u].msgid}") for u in uids], *extra.items()]
+
+
+def test_label_list_offers_checkboxes_and_move_form(casa):
+    c, state, g = casa
+    _, body = c.view("/label?" + urlencode({"account": "uno", "label": "Casa/Domótica", "period": "7d"}))
+    assert "<form id='mover' class='bulk' method='post' action='/move'>" in body
+    assert "<input type='checkbox' name='m' value='5:g5' form='mover'" in body
+    assert "data-todos='m'" in body
+    opts = body.split("<form id='mover'")[1].split("</select>")[0]
+    assert "<option value='Compras'>" in opts and "<option value='Casa/Domótica'>" not in opts  # no se ofrece la misma
+
+
+def test_move_selected_emails_to_other_label(casa):
+    c, state, g = casa
+    r, _ = c.req("POST", "/move", _move_form(c, g, ["5", "6"]))
+    loc = r.getheader("Location")
+    assert r.status == 303 and "movidos=2" in loc and "label=Casa%2FDom" in loc
+    for u in ("5", "6"):
+        assert "Compras" in g.messages[u].labels and "Casa/Domótica" not in g.messages[u].labels
+    assert g.messages["9"].labels == ["\\Inbox", "Casa/Domótica"]  # el no marcado, intacto
+    _, body = c.view(loc)
+    assert "2 correos movidos a «Compras»." in body
+    assert "info@robot.test" not in body and "otro@casa.test" in body
+    assert not (state["app"].load_settings().rules_dir / "uno.toml").exists()
+
+
+def test_move_can_create_rules_for_senders(casa):
+    from roost.config import load_rules
+    c, state, g = casa
+    r, _ = c.req("POST", "/move", _move_form(c, g, ["5", "6"], regla="1"))
+    assert "reglas=2" in r.getheader("Location")
+    s = state["app"].load_settings()
+    assert {(x.value, x.label) for x in load_rules(s, "uno")} == {("info@robot.test", "Compras"),
+                                                                   ("news@sensor.test", "Compras")}
+
+
+@pytest.mark.parametrize("change,why", [
+    ({"no_items": True}, "Elige al menos un correo"),
+    ({"label": "Casa/Domótica"}, "no se puede elegir"),
+    ({"label": "NoExiste"}, "no existe en Gmail"),
+    ({"bad_msgid": True}, "ha cambiado"),
+])
+def test_move_rejects_bad_requests_without_touching_gmail(casa, change, why):
+    c, state, g = casa
+    form = _move_form(c, g, ["5", "6"], label=change.get("label", "Compras"))
+    if change.get("no_items"):
+        form = [f for f in form if f[0] != "m"]
+    if change.get("bad_msgid"):
+        form = [("m", "6:otro") if f == ("m", "6:g6") else f for f in form]
+    r, _ = c.req("POST", "/move", form)
+    loc = r.getheader("Location")
+    assert r.status == 303 and "aviso=" in loc
+    assert why in html.unescape(urlparse_q(loc)["aviso"][0])
+    assert g.stored == [] and g.removed == []
+
+
+def urlparse_q(loc):
+    from urllib.parse import parse_qs, urlparse
+    return parse_qs(urlparse(loc).query)
+
+
+def test_move_needs_csrf(casa):
+    c, state, g = casa
+    form = [("csrf" if k == "csrf" else k, "falso" if k == "csrf" else v) for k, v in _move_form(c, g, ["5"])]
+    r, _ = c.req("POST", "/move", form)
+    assert r.status == 403 and g.stored == []
