@@ -1,4 +1,7 @@
+import html
 import http.client
+import json
+import re
 import threading
 from datetime import datetime, timezone
 from http.server import ThreadingHTTPServer
@@ -39,6 +42,20 @@ class Client:
             self.cookie = sc.split(";")[0] if "Max-Age=0" not in sc else None
         c.close()
         return r, data
+
+    def view(self, path):
+        """Como el navegador con app.js: pide la página y, si espera datos (data-api), los pide a la
+        ruta JSON y pone su "html" en <main>. Devuelve la respuesta de la ruta JSON y la página."""
+        import json
+        r, page = self.req("GET", path)
+        m = re.search(r"<main id='contenido' data-api='([^']*)'[^>]*>", page)
+        if not m:
+            return r, page
+        r, data = self.req("GET", html.unescape(m.group(1)))
+        assert r.getheader("Content-Type") == "application/json; charset=utf-8"
+        j = json.loads(data)
+        self.last_json = j
+        return r, page[:m.end()] + j.get("html", "") + page[m.end():]
 
     def login(self, pw=PASSWORD):
         return self.req("POST", "/login", {"password": pw})
@@ -149,7 +166,7 @@ def test_login_and_stats_escaped(env):
     c, *_ = env
     r, _ = c.login()
     assert r.status == 303 and c.cookie
-    r, body = c.req("GET", "/?period=7d")
+    r, body = c.view("/?period=7d")
     assert r.status == 200
     assert "Compras" in body and "<script>alert(1)</script>" not in body
     assert "&lt;script&gt;" in body
@@ -170,7 +187,7 @@ def test_cookie_flags(env):
 def test_label_page_reads_subjects_live_and_escapes(env):
     c, *_ = env
     c.login()
-    r, body = c.req("GET", "/label?" + urlencode({"account": "uno", "label": "Compras", "period": "7d"}))
+    r, body = c.view("/label?" + urlencode({"account": "uno", "label": "Compras", "period": "7d"}))
     assert r.status == 200
     assert "&lt;img src=x onerror=alert(1)&gt;" in body and "<img src=x" not in body
     assert "mostrando 1 de 1" in body
@@ -179,9 +196,9 @@ def test_label_page_reads_subjects_live_and_escapes(env):
 def test_label_page_rejects_unknown_account_or_bad_label(env):
     c, *_ = env
     c.login()
-    _, body = c.req("GET", "/label?account=nadie&label=Compras")
+    _, body = c.view("/label?account=nadie&label=Compras")
     assert "no válidas" in body
-    _, body = c.req("GET", "/label?" + urlencode({"account": "uno", "label": "[Gmail]/Todos"}))
+    _, body = c.view("/label?" + urlencode({"account": "uno", "label": "[Gmail]/Todos"}))
     assert "no válidas" in body
 
 
@@ -350,7 +367,7 @@ def test_accounts_rejects_bad_input(env, toml):
 def test_stats_live_from_gmail(env):
     c, *_ = env
     c.login()
-    r, body = c.req("GET", "/?period=30d")
+    r, body = c.view("/?period=30d")
     assert r.status == 200
     assert "Leído de Gmail el" in body and "caché 5 minutos" in body
     assert "<a href='/label?account=uno&amp;label=Compras&amp;period=30d'>Compras</a></td><td class='num'>1</td>" in body
@@ -362,15 +379,15 @@ def test_stats_cache_5_minutes(env, monkeypatch):
     now = [1000.0]
     monkeypatch.setattr(live, "_clock", lambda: now[0])
     c.login()
-    c.req("GET", "/?period=30d")
+    c.view("/?period=30d")
     assert state["opens"] == 1
-    c.req("GET", "/?period=30d")
-    c.req("GET", "/?period=30d&account=uno")  # mismo periodo y cuenta: misma entrada de caché
+    c.view("/?period=30d")
+    c.view("/?period=30d&account=uno")  # mismo periodo y cuenta: misma entrada de caché
     assert state["opens"] == 1
-    c.req("GET", "/?period=7d")  # otro periodo: otra consulta
+    c.view("/?period=7d")  # otro periodo: otra consulta
     assert state["opens"] == 2
     now[0] += live.CACHE_SECONDS + 1
-    c.req("GET", "/?period=30d")
+    c.view("/?period=30d")
     assert state["opens"] == 3
 
 
@@ -378,10 +395,10 @@ def test_stats_gmail_error_not_cached(env):
     c, state, _ = env
     c.login()
     state["fail"] = True
-    r, body = c.req("GET", "/?period=30d")
+    r, body = c.view("/?period=30d")
     assert r.status == 200 and "No se pudo leer de Gmail" in body
     state["fail"] = False
-    _, body = c.req("GET", "/?period=30d")
+    _, body = c.view("/?period=30d")
     assert state["opens"] == 2 and "Compras" in body
 
 
@@ -422,56 +439,112 @@ def test_accounts_message_below_its_form(env, toml):
 
 # ----- animación de carga -----
 
-def test_loader_sent_before_gmail_answers(env):
-    """La cabecera y la animación salen antes de consultar Gmail; el contenido, después."""
-    import socket
+def test_page_responds_without_waiting_for_gmail(env):
+    """Estadísticas y asuntos salen al momento con cabecera, menú y animación, sin tocar Gmail."""
+    import time
     c, state, _ = env
     c.login()
-    gate = threading.Event()
-    state["gate"] = gate
-    s = socket.create_connection(("127.0.0.1", c.port), timeout=10)
-    s.sendall(f"GET /?period=30d HTTP/1.1\r\nHost: x\r\nCookie: {c.cookie}\r\n\r\n".encode())
-    first = b""
-    while b"class='loader'" not in first or b"</p></div>" not in first:
-        first += s.recv(65536)
-    assert b"<main>" not in first  # Gmail aún no ha respondido
+    state["gate"] = gate = threading.Event()  # Gmail "colgado": quien lo abra se queda esperando
+    for path, api in (("/?period=30d", "/api/estadisticas?period=30d"),
+                      ("/label?" + urlencode({"account": "uno", "label": "Compras"}),
+                       "/api/asuntos?account=uno&amp;label=Compras")):
+        t0 = time.monotonic()
+        r, body = c.req("GET", path)
+        assert time.monotonic() - t0 < 1 and r.status == 200 and r.getheader("Content-Length")
+        assert state["opens"] == 0  # la página no ha consultado Gmail
+        assert "<nav>" in body and "class='loader'" in body and "Consultando Gmail…" in body
+        assert f"data-api='{api}'" in body and "<script src='/app.js'></script>" in body
+        assert body.index("<nav>") < body.index("class='loader'") < body.index("id='contenido'")
+        _balanced(body)
     gate.set()
-    rest = first
-    while chunk := s.recv(65536):
-        rest += chunk
-    s.close()
-    body = rest.decode()
-    assert body.index("class='loader'") < body.index("<main>") < body.index("Compras")
-    assert body.endswith("</html>")
 
 
-def test_loader_on_label_page_not_on_others(env):
+def test_json_routes_return_the_same_data(env):
+    c, *_ = env
+    c.login()
+    r, data = c.req("GET", "/api/estadisticas?period=30d")
+    j = json.loads(data)
+    assert r.status == 200 and r.getheader("Content-Type") == "application/json; charset=utf-8"
+    assert "default-src 'none'" in r.getheader("Content-Security-Policy")
+    d = j["datos"]
+    assert d["periodo"] == "30d" and d["cuenta"] is None and d["total"] == 1
+    [uno] = d["cuentas"]
+    assert uno["cuenta"] == "uno" and uno["total"] == 1 and uno["error"] is None
+    assert uno["etiquetas"] == [{"etiqueta": "Compras", "correos": 1}]
+    assert d["roost"]["total"] == 2
+    # el html es el mismo que antes salía en la página, con las mismas cifras
+    assert "<a href='/label?account=uno&amp;label=Compras&amp;period=30d'>Compras</a></td><td class='num'>1</td>" in j["html"]
+    assert f"<span class='count'>{d['roost']['total']}</span>" in j["html"]
+
+    r, data = c.req("GET", "/api/asuntos?" + urlencode({"account": "uno", "label": "Compras", "period": "7d"}))
+    j = json.loads(data)
+    assert r.status == 200
+    assert j["datos"]["total"] == 1 and j["datos"]["mostrados"] == 1
+    assert j["datos"]["asuntos"][0]["asunto"] == "<img src=x onerror=alert(1)>"  # dato tal cual
+    assert "&lt;img src=x onerror=alert(1)&gt;" in j["html"] and "<img src=x" not in j["html"]  # html escapado
+    assert "mostrando 1 de 1" in j["html"]
+
+
+def test_json_routes_without_session_answer_401_not_redirect(env):
+    c, *_ = env
+    for path in ("/api/estadisticas", "/api/asuntos?account=uno&label=Compras"):
+        r, data = c.req("GET", path)
+        assert r.status == 401 and json.loads(data)["redirect"] == "/login"
+
+
+def test_json_route_bad_label_and_unexpected_error(env, monkeypatch):
+    c, state, _ = env
+    c.login()
+    r, data = c.req("GET", "/api/asuntos?account=nadie&label=Compras")
+    assert r.status == 200 and "no válidas" in json.loads(data)["html"]
+    monkeypatch.setattr(stats, "query", lambda *a, **k: 1 / 0)
+    r, data = c.req("GET", "/api/estadisticas")
+    assert r.status == 500 and "Error inesperado" in json.loads(data)["error"]
+
+
+def test_app_js_fetches_and_replaces_loader_or_shows_retry(env):
+    c, state, _ = env
+    r, js = c.req("GET", "/app.js")  # público, como la hoja de estilos
+    assert r.status == 200 and r.getheader("Content-Type") == "text/javascript; charset=utf-8"
+    for needed in ("fetch(main.dataset.api", "loader.remove()", "AbortController", "Reintentar", "textContent"):
+        assert needed in js
+    c.login()
+    _, body = c.req("GET", "/?period=7d")
+    assert f"data-timeout='{state['app'].deadline + 5:g}'" in body
+
+
+def test_csp_allows_only_own_script(env):
+    c, *_ = env
+    c.login()
+    r, body = c.req("GET", "/?period=7d")
+    csp = r.getheader("Content-Security-Policy")
+    assert "script-src 'self'" in csp and "connect-src 'self'" in csp and "unsafe-inline" not in csp
+    assert re.findall(r"<script[^>]*>", body) == ["<script src='/app.js'>"]  # nada en línea
+
+
+def test_loader_on_data_pages_not_on_others(env):
     c, *_ = env
     c.login()
     _, body = c.req("GET", "/label?" + urlencode({"account": "uno", "label": "Compras"}))
-    assert "class='loader'" in body and "<main>" in body
+    assert "class='loader'" in body and "<noscript>" in body
     for path in ("/rules", "/accounts"):
         _, body = c.req("GET", path)
-        assert "class='loader'" not in body
+        assert "class='loader'" not in body and "<script" not in body
 
 
-def test_loader_hidden_by_css_once_content_arrives():
-    from importlib import resources
-    css = resources.files("roost.web").joinpath("style.css").read_text()
-    assert ".loader:not(:last-child){display:none}" in css
-    assert "prefers-reduced-motion" in css
-
-
-def test_loader_uses_roost_icon_without_svg_or_script(env):
+def test_loader_uses_roost_icon_without_svg(env):
     c, *_ = env
     c.login()
     _, body = c.req("GET", "/label?" + urlencode({"account": "uno", "label": "Compras"}))
     loader = body[body.index("class='loader'"):body.index("</div>", body.index("class='loader'"))]
     assert "src='/loader.png'" in loader and "width='80' height='80'" in loader
-    assert "<svg" not in body and "<script" not in body
+    assert "<svg" not in body
+    from importlib import resources
+    css = resources.files("roost.web").joinpath("style.css").read_text()
+    assert "prefers-reduced-motion" in css
 
 
-def test_head_on_streamed_page(env):
+def test_head_on_loading_page(env):
     c, *_ = env
     c.login()
     r, body = c.req("HEAD", "/")
@@ -494,15 +567,15 @@ def test_stats_timeout_shows_retry_and_keeps_query_running(env):
     app = state["app"]
     app.deadline = 0.2
     state["gate"] = gate = threading.Event()
-    r, body = c.req("GET", "/?period=30d")
+    r, body = c.view("/?period=30d")
     assert r.status == 200 and body.endswith("</html>")
     assert "Gmail no ha respondido a tiempo (uno)" in body
     assert "<a class='button' href='/?period=30d'>Reintentar</a>" in body
-    _, body = c.req("GET", "/?period=30d")  # reintento con la consulta aún en curso: no abre otra
+    _, body = c.view("/?period=30d")  # reintento con la consulta aún en curso: no abre otra
     assert "Reintentar" in body and state["opens"] == 1
     gate.set()
     _wait_until(lambda: not app.live._inflight)
-    _, body = c.req("GET", "/?period=30d")  # terminó en segundo plano: sale de la caché
+    _, body = c.view("/?period=30d")  # terminó en segundo plano: sale de la caché
     assert state["opens"] == 1 and "Reintentar" not in body and ">Compras</a>" in body
 
 
@@ -511,7 +584,7 @@ def test_label_timeout_shows_retry(env):
     c.login()
     state["app"].deadline = 0.2
     state["gate"] = gate = threading.Event()
-    _, body = c.req("GET", "/label?" + urlencode({"account": "uno", "label": "Compras", "period": "7d"}))
+    _, body = c.view("/label?" + urlencode({"account": "uno", "label": "Compras", "period": "7d"}))
     gate.set()
     assert "Gmail no ha respondido en 0.2 segundos." in body
     assert "<a class='button' href='/label?account=uno&amp;label=Compras&amp;period=7d'>Reintentar</a>" in body
@@ -521,9 +594,9 @@ def test_gmail_error_offers_retry(env):
     c, state, _ = env
     c.login()
     state["fail"] = True
-    _, body = c.req("GET", "/label?" + urlencode({"account": "uno", "label": "Compras"}))
+    _, body = c.view("/label?" + urlencode({"account": "uno", "label": "Compras"}))
     assert "No se pudo leer la etiqueta en Gmail." in body and "Reintentar" in body
-    _, body = c.req("GET", "/?period=7d")
+    _, body = c.view("/?period=7d")
     assert "No se pudo leer de Gmail (uno)." in body and "Reintentar" in body
 
 
@@ -588,7 +661,7 @@ def test_pages_are_well_formed_and_mark_current_section(env, toml):
     c.login()
     for path, current in (("/?period=7d", "/"), ("/rules", "/rules"), ("/accounts", "/accounts"),
                           ("/label?" + urlencode({"account": "uno", "label": "Compras"}), "/")):
-        _, body = c.req("GET", path)
+        _, body = c.view(path)
         _balanced(body)
         assert f"<a href='{current}' aria-current=page>" in body
         assert body.count("aria-current") == 1
@@ -613,7 +686,7 @@ def test_rules_page_shows_source_badges_and_escapes(env):
 def test_stats_shows_mode_and_account_tiles_filter(env):
     c, *_ = env
     c.login()
-    _, body = c.req("GET", "/?period=7d")
+    _, body = c.view("/?period=7d")
     assert "Modo simulación" in body and "Modo apply" not in body
     assert "<a class='tile' href='/?period=7d&amp;account=uno'" in body
 
@@ -621,7 +694,7 @@ def test_stats_shows_mode_and_account_tiles_filter(env):
 def test_label_page_period_pills(env):
     c, *_ = env
     c.login()
-    _, body = c.req("GET", "/label?" + urlencode({"account": "uno", "label": "Compras", "period": "7d"}))
+    _, body = c.view("/label?" + urlencode({"account": "uno", "label": "Compras", "period": "7d"}))
     assert "<a class='on' href='/label?account=uno&amp;label=Compras&amp;period=7d'>" in body
     assert "href='/label?account=uno&amp;label=Compras&amp;period=all'" in body
 

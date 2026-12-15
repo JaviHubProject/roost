@@ -32,7 +32,9 @@ MAX_BODY = 4096
 SOURCES = {"manual": "manual", "learned": "aprendida"}
 
 SECURITY_HEADERS = {
-    "Content-Security-Policy": "default-src 'none'; style-src 'self'; img-src 'self'; manifest-src 'self'; "
+    # script-src y connect-src: solo /app.js, que pide los datos de Gmail a /api/*. Nada en línea.
+    "Content-Security-Policy": "default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'self'; "
+                               "img-src 'self'; manifest-src 'self'; "
                                "form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
     "X-Content-Type-Options": "nosniff",
     "X-Frame-Options": "DENY",
@@ -46,6 +48,7 @@ e = html.escape
 # Los iconos los genera scripts/iconos.py.
 STATIC = {
     "/style.css": ("style.css", "text/css; charset=utf-8"),
+    "/app.js": ("app.js", "text/javascript; charset=utf-8"),
     "/logo.png": ("icons/logo-64.png", "image/png"),
     "/loader.png": ("icons/loader-160.png", "image/png"),
     "/favicon.ico": ("icons/favicon.ico", "image/x-icon"),
@@ -73,13 +76,15 @@ HEAD_ICONS = ("<link rel='icon' href='/favicon.ico' sizes='16x16 32x32 48x48'>"
               "<meta name='theme-color' content='#06080D'>")
 
 
-# Pantalla de carga: el icono de Roost (RoostIco.png, ver scripts/iconos.py) solo y centrado
-# sobre el fondo, como el splash de Kalorika y de JDM. Animada con CSS (style.css), sin GIF ni
-# JavaScript; el texto queda para los lectores de pantalla.
+# Animación de carga: el icono de Roost (RoostIco.png, ver scripts/iconos.py) animado con CSS
+# (style.css). La página sale con ella al momento; /app.js pide los datos y la sustituye.
 LOADER = (
     "<div class='loader' role='status'>"
     "<img class='roost-anim' src='/loader.png' alt='' width='80' height='80'>"
-    "<p class='sr'>Consultando Gmail…</p></div>")
+    "<p>Consultando Gmail…</p></div>")
+
+NOSCRIPT = ("<noscript><div class='card'><p class='error'>Esta página necesita JavaScript para leer los "
+            "datos de Gmail.</p></div></noscript>")
 
 
 NAV = (("/", "Estadísticas"), ("/rules", "Reglas"), ("/accounts", "Cuentas"))
@@ -150,31 +155,29 @@ def make_handler(app: App):
             if self.command != "HEAD":
                 self.wfile.write(data)
 
-        def stream(self, title: str, csrf: str, render, active: str = "/"):
-            """Página que espera a Gmail: envía ya la cabecera y la animación de carga, y el
-            contenido cuando `render()` termina. Sin JavaScript (la CSP no lo permite): la
-            animación se oculta con CSS en cuanto llega el contenido detrás de ella.
-            Sin Content-Length; HTTP/1.0 cierra la conexión al terminar."""
-            self.send_response(200)
-            for k, v in SECURITY_HEADERS.items():
-                self.send_header(k, v)
-            self.send_header("Content-Type", "text/html; charset=utf-8")
-            self.send_header("Connection", "close")
-            self.end_headers()
-            self.close_connection = True
-            if self.command == "HEAD":
-                return
+        def loading(self, title: str, csrf: str, api: str, active: str = "/", before: str = "") -> None:
+            """Página que espera a Gmail: sale al momento con la cabecera, el menú y la animación.
+            /app.js pide los datos a `api` (JSON) y los pone en <main>; si Gmail tarda más de
+            `app.deadline`, el servidor responde con el aviso de Reintentar y, si ni eso llega a
+            tiempo, app.js lo pone por su cuenta."""
+            wait_s = f"{app.deadline + 5:g}"
+            body = (f"{before}{LOADER}<main id='contenido' data-api='{e(api)}' data-timeout='{wait_s}'></main>"
+                    f"{NOSCRIPT}<script src='/app.js'></script>")
+            self.send(200, page(title, body, csrf, active))
+
+        def api(self, render) -> None:
+            """Respuesta JSON de /api/*: {"html": fragmento listo para <main>, "datos": lo mismo en
+            datos}. Los errores de Gmail van dentro (con su aviso de Reintentar); un fallo
+            inesperado responde 500 y app.js enseña el aviso."""
             try:
-                self.wfile.write((page_open(title, csrf, active) + LOADER).encode())
-                self.wfile.flush()
-                try:
-                    body = render()
-                except Exception:
-                    log.exception("Error al preparar %s", urlparse(self.path).path)
-                    body = "<p class='error'>Error inesperado. Revisa los logs.</p>"
-                self.wfile.write(f"<main>{body}</main>{PAGE_CLOSE}".encode())
-            except (BrokenPipeError, ConnectionResetError):
-                pass  # la persona cerró la página antes de que llegaran los datos
+                html_, datos = render()
+            except Exception:
+                log.exception("Error al preparar %s", urlparse(self.path).path)
+                return self.json(500, {"error": "Error inesperado. Revisa los registros del panel."})
+            self.json(200, {"html": html_, "datos": datos})
+
+        def json(self, code: int, obj) -> None:
+            self.send(code, json.dumps(obj, ensure_ascii=False), "application/json; charset=utf-8")
 
         def redirect(self, to: str, headers=None):
             self.send(303, "", headers={"Location": to, **(headers or {})})
@@ -222,13 +225,19 @@ def make_handler(app: App):
             if url.path == "/login":
                 return self.send(200, self.login_page(vault))
             if not nonce:
+                if url.path.startswith("/api/"):  # fetch() no debe seguir la redirección a una página HTML
+                    return self.json(401, {"error": "La sesión ha caducado.", "redirect": "/login"})
                 return self.redirect("/login")
             q = parse_qs(url.query)
             csrf = sess.csrf(nonce)
             if url.path == "/":
-                return self.stream("Estadísticas", csrf, lambda: self.stats_page(s, vault, q))
+                return self.loading("Estadísticas", csrf, "/api/estadisticas?" + url.query)
+            if url.path == "/api/estadisticas":
+                return self.api(lambda: self.stats_page(s, vault, q))
             if url.path == "/label":
-                return self.label_page(s, vault, q, csrf)
+                return self.label_page(s, q, csrf, url.query)
+            if url.path == "/api/asuntos":
+                return self.api(lambda: self.subjects_api(s, vault, q))
             if url.path == "/rules":
                 return self.send(200, self.rules_page(s, csrf))
             if url.path == "/accounts":
@@ -409,20 +418,42 @@ def make_handler(app: App):
                     f"{retry}{fetched}<div class='tiles'>{tiles}</div>"
                     f"<div class='grid'>{''.join(blocks) or '<p>No hay cuentas configuradas.</p>'}</div>"
                     f"{roost_card}")
-            return body
+            datos = {
+                "periodo": period, "cuenta": account or None, "total": total if ok else None,
+                "cuentas": [{"cuenta": c.account, "total": c.total, "leido": c.fetched_at.isoformat(timespec="seconds"),
+                             "etiquetas": [{"etiqueta": lab, "correos": n} for lab, n in c.by_label],
+                             "error": c.error or None, "tiempo_agotado": c.timed_out} for c in counts],
+                "roost": {"total": d["total"], "simulados": d["simulated"],
+                          "por_etiqueta": [{"cuenta": a, "etiqueta": lab, "correos": n} for a, lab, n, _ in d["by_label"]],
+                          "serie": [{"periodo": k, "por_cuenta": dict(c)} for k, c in d["series"]]},
+            }
+            return body, datos
 
-        def label_page(self, s: Settings, vault, q, csrf):
-            account = q.get("account", [""])[0]
+        @staticmethod
+        def label_args(s: Settings, q):
+            """(cuenta, etiqueta, periodo) de la consulta; la cuenta es None si no es válida."""
             label = q.get("label", [""])[0][:200]
             period = q.get("period", ["30d"])[0]
             period = period if period in stats.PERIOD_KEYS else "30d"
-            back = "<a class='back' href='/?" + e(urlencode({"period": period})) + "'>← Volver</a>"
             try:
-                acc = s.account(account)
+                acc = s.account(q.get("account", [""])[0])
                 validate_label(label)
             except Exception:
+                acc = None
+            return acc, label, period
+
+        def label_page(self, s: Settings, q, csrf, query: str):
+            acc, label, period = self.label_args(s, q)
+            back = "<a class='back' href='/?" + e(urlencode({"period": period})) + "'>← Volver</a>"
+            if acc is None:
                 return self.send(200, page("Error", back + "<p>Cuenta o etiqueta no válidas.</p>", csrf, "/"))
-            self.stream(label, csrf, lambda: back + self.subjects(s, vault, acc, label, period))
+            self.loading(label, csrf, "/api/asuntos?" + query, before=back)
+
+        def subjects_api(self, s: Settings, vault, q):
+            acc, label, period = self.label_args(s, q)
+            if acc is None:
+                return "<p>Cuenta o etiqueta no válidas.</p>", {"error": "Cuenta o etiqueta no válidas."}
+            return self.subjects(s, vault, acc, label, period)
 
         def subjects(self, s: Settings, vault, acc: Account, label: str, period: str) -> str:
             start = stats.period_start(period, s.tz)
@@ -440,12 +471,14 @@ def make_handler(app: App):
             wait([fut], timeout=app.deadline)
             if not fut.done():  # sigue en segundo plano hasta el timeout de socket; nadie lo espera
                 log.error("Asuntos de %s/%s: Gmail no respondió en %s s", acc.id, label, app.deadline)
-                return f"<h1>{e(label)}</h1>" + retry_box(live.timeout_error(app.deadline), here)
+                why = live.timeout_error(app.deadline)
+                return f"<h1>{e(label)}</h1>" + retry_box(why, here), {"error": why, "tiempo_agotado": True}
             try:
                 total, msgs = fut.result()
             except Exception as ex:
                 log.error("Asuntos de %s/%s: %s", acc.id, label, ex)
-                return f"<h1>{e(label)}</h1>" + retry_box("No se pudo leer la etiqueta en Gmail.", here)
+                why = "No se pudo leer la etiqueta en Gmail."
+                return f"<h1>{e(label)}</h1>" + retry_box(why, here), {"error": why, "tiempo_agotado": False}
             if start:
                 cutoff = start.astimezone(timezone.utc).isoformat(timespec="seconds")
                 msgs = [m for m in msgs if to_utc_iso(m.date) >= cutoff]
@@ -457,11 +490,14 @@ def make_handler(app: App):
                 f"<a class='{'on' if k == period else ''}' "
                 f"href='{e('/label?' + urlencode({'account': acc.id, 'label': label, 'period': k}))}'>{e(n)}</a>"
                 for k, n in stats.PERIODS)
+            datos = {"cuenta": acc.id, "etiqueta": label, "periodo": period, "total": total, "mostrados": len(msgs),
+                     "asuntos": [{"fecha": _fmt(m.date, s), "remitente": m.sender_display, "asunto": m.subject or ""}
+                                 for m in msgs]}
             return (f"<h1>{e(label)}</h1><div class='filters'><div class='pills'>{pills}</div></div>"
                     f"<p class='note'>{e(acc.id)} · {e(dict(stats.PERIODS)[period])} · "
                     f"mostrando {len(msgs)} de {total} (leído ahora de Gmail, no se guarda)</p>"
                     f"<div class='card'><div class='scroll'><table class='stack subjects'><tr><th>Fecha</th><th>Remitente</th>"
-                    f"<th>Asunto</th></tr>{rows}</table></div></div>")
+                    f"<th>Asunto</th></tr>{rows}</table></div></div>"), datos
 
         def rules_page(self, s: Settings, csrf):
             parts = ["<h1>Reglas</h1><p class='note'>Solo lectura. Se editan en config/rules/ "
