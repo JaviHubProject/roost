@@ -47,7 +47,7 @@ e = html.escape
 STATIC = {
     "/style.css": ("style.css", "text/css; charset=utf-8"),
     "/logo.png": ("icons/logo-64.png", "image/png"),
-    "/loader.png": ("icons/loader-240.png", "image/png"),
+    "/loader.png": ("icons/loader-160.png", "image/png"),
     "/favicon.ico": ("icons/favicon.ico", "image/x-icon"),
     "/favicon-32.png": ("icons/favicon-32.png", "image/png"),
     "/apple-touch-icon.png": ("icons/apple-touch-icon.png", "image/png"),
@@ -73,12 +73,13 @@ HEAD_ICONS = ("<link rel='icon' href='/favicon.ico' sizes='16x16 32x32 48x48'>"
               "<meta name='theme-color' content='#0f1115'>")
 
 
-# Animación de carga: el icono de Roost (RoostIco.png, ver scripts/iconos.py) animado con CSS
-# (style.css): el pájaro se mece y su halo late. Sin GIF ni JavaScript.
+# Pantalla de carga: el icono de Roost (RoostIco.png, ver scripts/iconos.py) solo y centrado
+# sobre el fondo, como el splash de Kalorika y de JDM. Animada con CSS (style.css), sin GIF ni
+# JavaScript; el texto queda para los lectores de pantalla.
 LOADER = (
     "<div class='loader' role='status'>"
-    "<img class='roost-anim' src='/loader.png' alt='' width='120' height='120'>"
-    "<p>Consultando Gmail<span class='dots'><i>.</i><i>.</i><i>.</i></span></p></div>")
+    "<img class='roost-anim' src='/loader.png' alt='' width='80' height='80'>"
+    "<p class='sr'>Consultando Gmail…</p></div>")
 
 
 NAV = (("/", "Estadísticas"), ("/rules", "Reglas"), ("/accounts", "Cuentas"))

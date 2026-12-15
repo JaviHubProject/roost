@@ -102,20 +102,18 @@ a.button{display:inline-block;background:linear-gradient(135deg,var(--acc),var(-
 .retry{border-color:rgba(255,107,107,.35);background:linear-gradient(180deg,rgba(255,107,107,.08),var(--card))}
 .retry .error{margin-top:0;font-weight:600}
 
-/* Animación de carga (ver LOADER en server.py). Se oculta en cuanto llega contenido detrás
-   de ella; aparece con retraso para que no destelle si los datos estaban en caché. */
-.loader{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px;min-height:50vh;color:var(--mut);animation:loader-in .3s .25s both}
+/* Pantalla de carga (ver LOADER en server.py), al estilo del splash de Kalorika y JDM: tapa toda
+   la página con el color de fondo y deja el logo solo en el centro, a 80 px. Se oculta en cuanto
+   llega contenido detrás de ella y el contenido entra con un fundido de 0,3 s. Aparece con
+   0,25 s de retraso para que no destelle si los datos estaban en caché. */
+.loader{position:fixed;inset:0;z-index:1000;display:flex;align-items:center;justify-content:center;background:var(--bg);animation:fade .3s .25s both}
 .loader:not(:last-child){display:none}
-.loader p{margin:0;font-size:.95rem}
-.roost-anim{display:block;width:120px;height:120px;object-fit:contain;transform-origin:50% 85%;animation:bob 1.6s ease-in-out infinite,glow 1.6s ease-in-out infinite}
-.dots i{font-style:normal;animation:dot 1.2s infinite}
-.dots i:nth-child(2){animation-delay:.2s}
-.dots i:nth-child(3){animation-delay:.4s}
-@keyframes loader-in{from{opacity:0}to{opacity:1}}
-@keyframes bob{0%,100%{transform:translateY(0) rotate(0)}25%{transform:translateY(-10px) rotate(-4deg)}50%{transform:translateY(-14px) rotate(0)}75%{transform:translateY(-10px) rotate(4deg)}}
-@keyframes glow{0%,100%{filter:drop-shadow(0 6px 14px rgba(91,140,255,.25))}50%{filter:drop-shadow(0 14px 28px rgba(91,140,255,.6))}}
-@keyframes dot{0%,100%{opacity:.2}50%{opacity:1}}
-@media(prefers-reduced-motion:reduce){.loader,.roost-anim,.dots i{animation:none!important}*{transition:none!important}}
+.loader ~ *{animation:fade .3s both}
+.roost-anim{display:block;width:80px;height:80px;object-fit:contain;animation:breathe 1.5s ease-in-out infinite}
+.sr{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap;border:0}
+@keyframes fade{from{opacity:0}to{opacity:1}}
+@keyframes breathe{0%,100%{transform:scale(.94);opacity:.75;filter:drop-shadow(0 0 0 rgba(47,123,255,0))}50%{transform:scale(1.04);opacity:1;filter:drop-shadow(0 0 18px rgba(47,123,255,.55))}}
+@media(prefers-reduced-motion:reduce){.loader,.loader ~ *,.roost-anim{animation:none!important}*{transition:none!important}}
 
 /* Móvil */
 @media(max-width:720px){.grid.two{grid-template-columns:1fr}}

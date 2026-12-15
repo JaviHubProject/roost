@@ -467,7 +467,7 @@ def test_loader_uses_roost_icon_without_svg_or_script(env):
     c.login()
     _, body = c.req("GET", "/label?" + urlencode({"account": "uno", "label": "Compras"}))
     loader = body[body.index("class='loader'"):body.index("</div>", body.index("class='loader'"))]
-    assert "src='/loader.png'" in loader
+    assert "src='/loader.png'" in loader and "width='80' height='80'" in loader
     assert "<svg" not in body and "<script" not in body
 
 
