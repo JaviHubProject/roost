@@ -8,6 +8,8 @@ Uso (necesita Pillow, que no es dependencia de Roost):
   no se vería en una pestaña con tema claro, e iOS rellena de negro la
   transparencia del apple-touch-icon.
 - RoostLogo.png: logo completo (cuadrado redondeado azul) para la cabecera.
+- loader-240.png: RoostIco.png tal cual (blanco sobre transparente) para la
+  animación de carga; el panel es oscuro, así que no necesita fondo.
 
 Escribe en roost/web/icons/.
 """
@@ -68,6 +70,10 @@ def main(ico: str, logo: str) -> int:
     save(on_background(g, 512, fill=0.58, radius=0), "icon-maskable-512.png")
     # Cabecera: el logo completo a 64 px (se muestra a 32 px; nítido en pantallas de alta densidad).
     save(resize(Image.open(logo).convert("RGBA"), (64, 64)), "logo-64.png")
+    # Animación de carga: el pájaro sin fondo a 240 px (se muestra a 120 px).
+    w, h = g.size
+    scale = 240 / max(w, h)
+    save(resize(g, (round(w * scale), round(h * scale))), "loader-240.png")
     return 0
 
 

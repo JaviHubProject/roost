@@ -34,3 +34,6 @@ dist/
 .idea/
 .vscode/
 .DS_Store
+
+# Notas de trabajo locales
+/NOTAS_NOCHE.md

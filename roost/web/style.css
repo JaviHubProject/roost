@@ -107,22 +107,15 @@ a.button{display:inline-block;background:linear-gradient(135deg,var(--acc),var(-
 .loader{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px;min-height:50vh;color:var(--mut);animation:loader-in .3s .25s both}
 .loader:not(:last-child){display:none}
 .loader p{margin:0;font-size:.95rem}
-.roost-anim{overflow:visible;filter:drop-shadow(0 8px 22px rgba(91,140,255,.35))}
-.roost-anim .body{fill:#fff}
-.roost-anim .nest{fill:#fff;transform-box:fill-box;transform-origin:center;animation:nest 1.6s ease-in-out infinite}
-.roost-anim .env rect,.roost-anim .env path{fill:#fff;stroke:var(--bg);stroke-width:10;stroke-linejoin:round;stroke-linecap:round}
-.roost-anim .env path{fill:none}
-.roost-anim .bird{transform-box:view-box;transform-origin:256px 320px;animation:bob 1.6s ease-in-out infinite}
-.roost-anim .env{transform-box:fill-box;transform-origin:90% 90%;animation:flap .8s ease-in-out infinite alternate}
+.roost-anim{display:block;width:120px;height:120px;object-fit:contain;transform-origin:50% 85%;animation:bob 1.6s ease-in-out infinite,glow 1.6s ease-in-out infinite}
 .dots i{font-style:normal;animation:dot 1.2s infinite}
 .dots i:nth-child(2){animation-delay:.2s}
 .dots i:nth-child(3){animation-delay:.4s}
 @keyframes loader-in{from{opacity:0}to{opacity:1}}
-@keyframes bob{0%,100%{transform:translateY(0)}50%{transform:translateY(-22px) rotate(-2deg)}}
-@keyframes nest{0%,100%{transform:scaleX(1)}50%{transform:scaleX(.96)}}
-@keyframes flap{from{transform:rotate(0)}to{transform:rotate(-14deg)}}
+@keyframes bob{0%,100%{transform:translateY(0) rotate(0)}25%{transform:translateY(-10px) rotate(-4deg)}50%{transform:translateY(-14px) rotate(0)}75%{transform:translateY(-10px) rotate(4deg)}}
+@keyframes glow{0%,100%{filter:drop-shadow(0 6px 14px rgba(91,140,255,.25))}50%{filter:drop-shadow(0 14px 28px rgba(91,140,255,.6))}}
 @keyframes dot{0%,100%{opacity:.2}50%{opacity:1}}
-@media(prefers-reduced-motion:reduce){.loader,.roost-anim *,.dots i{animation:none!important}*{transition:none!important}}
+@media(prefers-reduced-motion:reduce){.loader,.roost-anim,.dots i{animation:none!important}*{transition:none!important}}
 
 /* Móvil */
 @media(max-width:720px){.grid.two{grid-template-columns:1fr}}

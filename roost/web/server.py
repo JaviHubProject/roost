@@ -47,6 +47,7 @@ e = html.escape
 STATIC = {
     "/style.css": ("style.css", "text/css; charset=utf-8"),
     "/logo.png": ("icons/logo-64.png", "image/png"),
+    "/loader.png": ("icons/loader-240.png", "image/png"),
     "/favicon.ico": ("icons/favicon.ico", "image/x-icon"),
     "/favicon-32.png": ("icons/favicon-32.png", "image/png"),
     "/apple-touch-icon.png": ("icons/apple-touch-icon.png", "image/png"),
@@ -72,21 +73,11 @@ HEAD_ICONS = ("<link rel='icon' href='/favicon.ico' sizes='16x16 32x32 48x48'>"
               "<meta name='theme-color' content='#0f1115'>")
 
 
-# Animación de carga: el logo de Roost (nido, pájaro y sobre) en SVG, animado con CSS
-# (style.css). Va en línea porque la CSP no deja que un SVG externo lleve estilos propios.
+# Animación de carga: el icono de Roost (RoostIco.png, ver scripts/iconos.py) animado con CSS
+# (style.css): el pájaro se mece y su halo late. Sin GIF ni JavaScript.
 LOADER = (
     "<div class='loader' role='status'>"
-    "<svg class='roost-anim' viewBox='0 0 512 512' width='120' height='120' aria-hidden='true'>"
-    "<g class='bird'>"
-    "<path class='body' d='M398 152L432 162L402 178C398 240 360 285 300 300C240 315 180 305 128 298"
-    "C175 282 215 255 232 215C250 165 285 118 330 116C362 114 388 130 398 152Z'/>"
-    "<g transform='translate(192 192) rotate(33)'><g class='env'>"
-    "<rect x='-80' y='-55' width='160' height='110' rx='10'/>"
-    "<path d='M-80 -55L0 12L80 -55M-80 55L-16 2M80 55L16 2'/></g></g>"
-    "</g>"
-    "<path class='nest' d='M70 255C85 350 165 412 256 412C347 412 427 350 442 255"
-    "C400 312 330 338 256 338C182 338 112 312 70 255Z'/>"
-    "</svg>"
+    "<img class='roost-anim' src='/loader.png' alt='' width='120' height='120'>"
     "<p>Consultando Gmail<span class='dots'><i>.</i><i>.</i><i>.</i></span></p></div>")
 
 

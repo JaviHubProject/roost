@@ -8,7 +8,7 @@ Formato basado en [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/). V
 - Nuevo diseño del panel: cabecera fija con la sección actual resaltada, filtros agrupados (*Periodo*, *Cuenta*) que se desplazan en horizontal en el móvil, cifra total destacada, barras con degradado y página de acceso con el logo. En el móvil, la lista de asuntos y las reglas se muestran como fichas en lugar de tablas anchas. *Reglas* distingue con distintivos las manuales de las aprendidas y muestra cuántas hay de cada tipo. Mismas rutas y misma lógica.
 
 ### Añadido
-- Animación de carga con el logo de Roost (SVG y CSS, sin JavaScript) mientras *Estadísticas* y la lista de asuntos esperan a Gmail. La página envía primero la cabecera y la animación, y el contenido cuando llega.
+- Animación de carga con el icono de Roost (la imagen de `RoostIco.png` animada con CSS, sin GIF ni JavaScript) mientras *Estadísticas* y la lista de asuntos esperan a Gmail. La página envía primero la cabecera y la animación, y el contenido cuando llega.
 - Tiempo máximo de espera en el panel: si Gmail no responde en 30 segundos, la página muestra un aviso con un botón *Reintentar* en vez de quedarse colgada. En *Estadísticas* la consulta sigue en segundo plano y, si termina, el reintento la muestra al momento sin abrir otra conexión. Cada operación IMAP del panel tiene además un timeout de 20 segundos (antes 60).
 - *Estadísticas* muestra el modo actual (simulación o apply), y cada cifra de cuenta lleva a sus estadísticas solas.
 - La lista de asuntos de una etiqueta permite cambiar de periodo sin volver atrás.

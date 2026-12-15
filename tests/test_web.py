@@ -109,6 +109,7 @@ def _get_raw(c, path):
 
 @pytest.mark.parametrize("path,ctype,magic", [
     ("/logo.png", "image/png", b"\x89PNG\r\n\x1a\n"),
+    ("/loader.png", "image/png", b"\x89PNG\r\n\x1a\n"),
     ("/favicon.ico", "image/x-icon", b"\x00\x00\x01\x00"),
     ("/favicon-32.png", "image/png", b"\x89PNG\r\n\x1a\n"),
     ("/apple-touch-icon.png", "image/png", b"\x89PNG\r\n\x1a\n"),
@@ -431,7 +432,7 @@ def test_loader_sent_before_gmail_answers(env):
     s = socket.create_connection(("127.0.0.1", c.port), timeout=10)
     s.sendall(f"GET /?period=30d HTTP/1.1\r\nHost: x\r\nCookie: {c.cookie}\r\n\r\n".encode())
     first = b""
-    while b"class='loader'" not in first or b"</svg>" not in first:
+    while b"class='loader'" not in first or b"</p></div>" not in first:
         first += s.recv(65536)
     assert b"<main>" not in first  # Gmail aún no ha respondido
     gate.set()
@@ -459,6 +460,15 @@ def test_loader_hidden_by_css_once_content_arrives():
     css = resources.files("roost.web").joinpath("style.css").read_text()
     assert ".loader:not(:last-child){display:none}" in css
     assert "prefers-reduced-motion" in css
+
+
+def test_loader_uses_roost_icon_without_svg_or_script(env):
+    c, *_ = env
+    c.login()
+    _, body = c.req("GET", "/label?" + urlencode({"account": "uno", "label": "Compras"}))
+    loader = body[body.index("class='loader'"):body.index("</div>", body.index("class='loader'"))]
+    assert "src='/loader.png'" in loader
+    assert "<svg" not in body and "<script" not in body
 
 
 def test_head_on_streamed_page(env):
