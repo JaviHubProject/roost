@@ -105,7 +105,8 @@ Cómo aprende Roost:
 
 - Lee los correos más recientes de cada etiqueta tuya (`learning.max_per_label`, 500 por defecto). Ignora las etiquetas del sistema, la `fallback_label` y las de `learning.ignore_labels`.
 - Si todos los correos de un remitente están en **una sola etiqueta** y son al menos `learning.min_messages`, propone `dirección → etiqueta`.
-- Si el remitente está en **varias etiquetas**, no crea regla y lo informa. Una etiqueta y su subetiqueta (`Finanzas` y `Finanzas/Banco`) cuentan como distintas.
+- Si el remitente está en **varias etiquetas**, no crea regla y lo informa.
+- Excepción, **etiqueta y subetiqueta**: si sus etiquetas son una cadena padre → hija (`Compras` y `Compras/Tiendas`) y la subetiqueta reúne al menos el 90 % de los correos de la padre, aprende la subetiqueta. Etiquetas hermanas (`Compras/Tiendas` y `Compras/Online`) o sin relación siguen sin regla.
 - Si una regla manual ya cubre al remitente, no la duplica. Si la regla manual dice otra cosa, lo informa como conflicto.
 
 Al clasificar, Roost solo toca correos de la bandeja de entrada que **no tienen ninguna etiqueta tuya**. Si ya los etiquetaste tú o un filtro de Gmail, los respeta.

@@ -20,10 +20,42 @@ def test_sender_in_several_labels_creates_no_rule():
     assert r.ambiguous == {"a@shop.test": {"Compras": 2, "Facturas": 1}}
 
 
-def test_parent_and_child_labels_count_as_different():
-    r = learn_rules(obs(("Finanzas", "b@bank.test"), ("Finanzas/Banco", "b@bank.test")))
-    assert r.rules == []
-    assert "b@bank.test" in r.ambiguous
+def test_parent_and_child_labels_learn_the_child():
+    # Cada correo está en "Compras" y en "Compras/Tiendas": manda la subetiqueta.
+    r = learn_rules(obs(*[("Compras", "a@shop.test"), ("Compras/Tiendas", "a@shop.test")] * 3))
+    assert r.rules == [Rule("address", "a@shop.test", "Compras/Tiendas", "learned")]
+    assert r.nested == {"a@shop.test": {"Compras": 3, "Compras/Tiendas": 3}} and r.ambiguous == {}
+
+
+def test_nested_chain_of_three_levels():
+    r = learn_rules(obs(*[("Empleo", "j@jobs.test"), ("Empleo/LinkedIn", "j@jobs.test"),
+                          ("Empleo/LinkedIn/Trabajos", "j@jobs.test")] * 2))
+    assert [x.label for x in r.rules] == ["Empleo/LinkedIn/Trabajos"]
+
+
+def test_nested_tolerates_a_few_messages_only_in_parent():
+    # 13 en la padre y 12 en la hija (92 %): se aprende la hija.
+    r = learn_rules(obs(*[("Empleo", "j@jobs.test")] * 13, *[("Empleo/LinkedIn", "j@jobs.test")] * 12))
+    assert [x.label for x in r.rules] == ["Empleo/LinkedIn"]
+
+
+def test_nested_needs_child_to_dominate():
+    # La mayoría de sus correos están solo en la padre: ambiguo, sin regla.
+    r = learn_rules(obs(*[("Compras", "a@shop.test")] * 10, *[("Compras/Tiendas", "a@shop.test")] * 2))
+    assert r.rules == [] and "a@shop.test" in r.ambiguous and r.nested == {}
+
+
+def test_siblings_and_unrelated_labels_stay_ambiguous():
+    for labels in (("Compras/Tiendas", "Compras/Online"),  # hermanas
+                   ("Compras", "ComprasViejas"),          # mismo prefijo, no es subetiqueta
+                   ("Destacado", "Finanzas/Bancos/PayPal")):
+        r = learn_rules(obs(*[(l, "x@y.test") for l in labels] * 3))
+        assert r.rules == [] and "x@y.test" in r.ambiguous, labels
+
+
+def test_nested_child_still_needs_min_messages():
+    r = learn_rules(obs(("Finanzas", "b@bank.test"), ("Finanzas/Banco", "b@bank.test")), min_messages=2)
+    assert r.rules == [] and r.too_few == {"b@bank.test": ("Finanzas/Banco", 1)}
 
 
 def test_message_with_two_labels_is_ambiguous():

@@ -9,6 +9,7 @@ Formato basado en [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/). V
 - Página *Cuentas* en el panel: añadir cuentas y guardar o cambiar su contraseña de aplicación, con prueba de conexión. Cada cambio pide de nuevo la contraseña del panel.
 
 ### Cambiado
+- El aprendizaje elige la subetiqueta cuando un remitente está en una etiqueta y su subetiqueta (`Compras` y `Compras/Tiendas`) y la subetiqueta reúne al menos el 90 % de sus correos. Antes no se creaba regla.
 - Las estadísticas del panel cuentan en vivo desde Gmail los correos de cada etiqueta en el periodo y la cuenta elegidos, con caché de 5 minutos, y muestran la hora de la última consulta. Lo clasificado por Roost se muestra aparte.
 - Imagen Docker basada en `python:3.15-slim` (antes 3.12); las pruebas de CI incluyen Python 3.15.
 

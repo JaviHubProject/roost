@@ -197,6 +197,10 @@ def cmd_learn(args) -> int:
         print(f"  Reglas nuevas: {len(result.rules)}")
         for r in result.rules:
             print(f"    {r.value:<45} -> {r.label}")
+        print(f"  Etiqueta y subetiqueta (se aprende la subetiqueta): {len(result.nested)}")
+        if args.verbose:
+            for sender, labels in result.nested.items():
+                print(f"    {sender}: " + ", ".join(f"{l} ({n})" for l, n in labels.items()))
         print(f"  Remitentes en varias etiquetas (sin regla): {len(result.ambiguous)}")
         if args.verbose:
             for sender, labels in result.ambiguous.items():
