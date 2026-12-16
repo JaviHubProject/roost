@@ -189,7 +189,7 @@ function herramienta(form) {
     return li;
   }
   const espera = fila("Enviando…");
-  fetch(form.action, {
+  fetch(form.getAttribute("action"), {
     method: "POST",
     credentials: "same-origin",
     headers: { Accept: "application/json", "Content-Type": "application/x-www-form-urlencoded" },
@@ -226,7 +226,7 @@ function herramienta(form) {
 
 // La etiqueta nueva solo hace falta (y solo se pide) con «Poner una etiqueta».
 document.addEventListener("change", (ev) => {
-  const sel = ev.target.closest("form#herramienta select[name=action]");
+  const sel = ev.target.closest("form#herramienta select[name=accion]");
   if (!sel) return;
   const campo = sel.form.querySelector("input[name=new_label]");
   if (campo) campo.required = sel.value === "label";

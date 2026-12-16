@@ -661,7 +661,8 @@ def make_handler(app: App):
                 log.warning("Contraseña del panel incorrecta en Herramientas desde %s", ip)
                 return fail("Contraseña del panel incorrecta.")
             app.throttle.reset(ip)
-            action, new_label = f.get("action", ""), f.get("new_label", "").strip()
+            # «accion» y no «action»: un campo con ese nombre tapa form.action en el navegador.
+            action, new_label = f.get("accion", ""), f.get("new_label", "").strip()
             try:
                 flt = tools.Filtro.from_form(f)
                 tools.check(flt, action, new_label)

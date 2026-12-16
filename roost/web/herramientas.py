@@ -206,7 +206,7 @@ def _action_form(s: Settings, flt: tools.Filtro, account: str, results: dict, cs
     return (f"<form id='herramienta' class='card toolrun' method='post' action='/tools/run' "
             f"data-cargando='Aplicando en Gmail…'>{fields}<h2>¿Qué hacemos con ellos?</h2>"
             "<div class='fgrid'>"
-            + _field("t-action", "Acción", f"<select id='t-action' name='action' required>{_options(acts, 'trash')}</select>")
+            + _field("t-action", "Acción", f"<select id='t-action' name='accion' required>{_options(acts, 'trash')}</select>")
             + _field("t-new_label", "Etiqueta nueva",
                      "<input id='t-new_label' name='new_label' list='t-etiquetas2' autocomplete='off' maxlength='200'>"
                      f"<datalist id='t-etiquetas2'>{labels}</datalist>", "Solo para «Poner una etiqueta».")

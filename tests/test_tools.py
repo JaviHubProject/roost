@@ -183,9 +183,9 @@ def test_preview_and_run_in_background(env):  # noqa: F811
     r, body = c.view("/tools/preview?sender=tienda.com")
     assert r.status == 200 and c.last_json["datos"]["total"] == 2
     assert "&lt;script&gt;" in body and "<script>alert(1)" not in body
-    assert "name='n_uno' value='2'" in body and "Confirmo que se aplique a 2 correos" in body
+    assert "name='n_uno' value='2'" in body and "name='action'" not in body  # taparía form.action en JS and "Confirmo que se aplique a 2 correos" in body
     csrf = _csrf(body)
-    form = {"csrf": csrf, "account": "", "sender": "tienda.com", "n_uno": "2", "action": "trash"}
+    form = {"csrf": csrf, "account": "", "sender": "tienda.com", "n_uno": "2", "accion": "trash"}
     r, data = c.req("POST", "/tools/run", form, JSON_HEADERS)
     assert r.status == 400 and "confirmación" in json.loads(data)["error"] and not g.trashed
     r, data = c.req("POST", "/tools/run", {**form, "confirmo": "1", "panel_password": "mala"}, JSON_HEADERS)
@@ -204,7 +204,7 @@ def test_run_without_javascript_redirects_without_password(env):  # noqa: F811
     c, state, _ = env
     c.login()
     _, body = c.req("GET", "/tools")
-    r, _ = c.req("POST", "/tools/run", {"csrf": _csrf(body), "sender": "x.test", "n_uno": "1", "action": "read",
+    r, _ = c.req("POST", "/tools/run", {"csrf": _csrf(body), "sender": "x.test", "n_uno": "1", "accion": "read",
                                         "confirmo": "1", "panel_password": PASSWORD})
     loc = r.getheader("Location")
     assert r.status == 303 and loc.startswith("/tools?") and "sender=x.test" in loc and "panel_password" not in loc
@@ -216,9 +216,9 @@ def test_run_requires_csrf_and_filter(env):  # noqa: F811
     c.login()
     _, body = c.req("GET", "/tools")
     r, _ = c.req("POST", "/tools/run", {"csrf": "x", "sender": "a.com", "confirmo": "1", "n_uno": "1",
-                                        "action": "trash"}, JSON_HEADERS)
+                                        "accion": "trash"}, JSON_HEADERS)
     assert r.status == 403
-    r, data = c.req("POST", "/tools/run", {"csrf": _csrf(body), "confirmo": "1", "n_uno": "1", "action": "trash",
+    r, data = c.req("POST", "/tools/run", {"csrf": _csrf(body), "confirmo": "1", "n_uno": "1", "accion": "trash",
                                            "panel_password": PASSWORD}, JSON_HEADERS)
     assert r.status == 400 and "al menos un filtro" in json.loads(data)["error"]
     assert not state["gmail"].trashed
