@@ -25,9 +25,11 @@ from roost.classify import validate_label
 from roost.config import Account, ConfigError, Settings, load_rules
 from roost.jobs import default_opener, to_utc_iso
 from roost.backfill import Backfill, BackfillQueue, valid_sender
+from roost.learn import is_learnable_label
 from roost.review import MAX_MOVE, ReviewError, add_sender_rule, move, reclassify, target_labels
 from roost.vault import Vault, verify_password
 from roost import tools
+from roost.suggest import Suggestion, suggestions
 from roost.web import herramientas, live, stats
 from roost.web.tareas import TareaError, Tareas
 from roost.web.auth import Sessions, Throttle, ip_allowed
@@ -347,6 +349,24 @@ def read_health(s: Settings) -> health.WorkerHealth:
         db.close()
 
 
+def suggestions_card(items: list[Suggestion], csrf: str, back: dict) -> str:
+    """Reglas que Roost propone por lo que se ha clasificado a mano. `back`: adónde volver."""
+    if not items:
+        return ""
+    hidden = "".join(f"<input type='hidden' name='{e(k)}' value='{e(v)}'>" for k, v in {"csrf": csrf, **back}.items())
+    rows = "".join(
+        f"<li><form class='suggest' method='post' action='/rules/suggest' data-cargando='Creando la regla…'>{hidden}"
+        f"<input type='hidden' name='account' value='{e(x.account)}'><input type='hidden' name='sender' value='{e(x.sender)}'>"
+        f"<input type='hidden' name='label' value='{e(x.label)}'>"
+        f"<span><code class='value'>{e(x.sender)}</code> → <span class='chip'>{e(x.label)}</span> "
+        f"<small class='note'>{x.times} veces a mano{'' if len({y.account for y in items}) == 1 else ' · ' + e(x.account)}</small></span>"
+        f"{PAST_SWITCH}<button class='small'>Crear regla</button></form></li>"
+        for x in items)
+    return ("<div class='card suggestions'><h2>Reglas sugeridas</h2><p class='note'>Has clasificado a mano varios "
+            "correos de estos remitentes, siempre en la misma etiqueta. Con una regla, los siguientes irán solos.</p>"
+            f"<ul class='suggest-list'>{rows}</ul></div>")
+
+
 def _label_href(account: str, label: str, period: str) -> str:
     return "/label?" + urlencode({"account": account, "label": label, "period": period})
 
@@ -649,7 +669,8 @@ def make_handler(app: App):
                 if render:
                     return self.api(render)
             if url.path == "/rules":
-                return self.send(200, self.rules_page(s, csrf))
+                first = {k: v[0] for k, v in q.items()}
+                return self.send(200, self.rules_page(s, csrf, first))
             if url.path == "/accounts":
                 return self.send(200, self.accounts_page(s, vault, csrf))
             self.send(404, page("No encontrado", "<div class='card'><h1>No encontrado</h1>"
@@ -709,6 +730,12 @@ def make_handler(app: App):
                     return self.json(403, {"error": "La página ha caducado. Recárgala."}) \
                         if self.wants_json() else self.send(403, "CSRF", "text/plain; charset=utf-8")
                 return self.tools_post(s, vault, f)
+            if path == "/rules/suggest":
+                if not nonce:
+                    return self.redirect("/login")
+                if not sess.check_csrf(nonce, f.get("csrf")):
+                    return self.send(403, "CSRF", "text/plain; charset=utf-8")
+                return self.suggest_post(s, vault, f)
             if path == "/history/undo":
                 if not nonce:
                     return self.redirect("/login")
@@ -793,6 +820,38 @@ def make_handler(app: App):
             who = ", ".join(a.id for a in targets)
             return self.redirect("/tools?" + urlencode({**back, "ok": f"En marcha en segundo plano ({who}). "
                                                         "Repite la vista previa en un rato para ver cómo ha quedado."}))
+
+        def suggest_post(self, s: Settings, vault, f: dict):
+            """Crea la regla sugerida (y, si se pide, la aplica a los correos anteriores)."""
+            period = f.get("period", DEFAULT_PERIOD)
+            period = period if period in stats.PERIOD_KEYS else DEFAULT_PERIOD
+            to_review = f.get("volver") == "review" and s.fallback_label
+
+            def back(**kw):
+                if to_review:
+                    return self.redirect("/label?" + urlencode({"account": f.get("account", ""), "label": s.fallback_label,
+                                                                "period": period, **kw}))
+                return self.redirect("/rules?" + urlencode(kw))
+
+            sender, label = f.get("sender", "").strip().lower(), f.get("label", "")
+            try:
+                acc = s.account(f.get("account", ""))
+                validate_label(label)
+            except (ConfigError, ValueError):
+                return back(aviso="Regla no válida.")
+            if not valid_sender(sender) or not is_learnable_label(label, [s.fallback_label]):
+                return back(aviso="Regla no válida.")
+            try:
+                created = add_sender_rule(s, acc.id, sender, label)
+            except ReviewError as ex:
+                return back(aviso=str(ex))
+            if not created:
+                return back(aviso=f"{sender} ya tenía una regla manual; no se ha cambiado.")
+            log.info("Regla sugerida creada en %s", acc.id)
+            kw = {"ok": f"Regla creada: los próximos correos de {sender} irán a «{label}»."}
+            if f.get("pasados") == "1" and app.queue_backfill(vault, acc, [sender], label, s.fallback_label):
+                kw["pasados"] = "1"
+            return back(**kw)
 
         def undo_post(self, s: Settings, vault, f: dict):
             """Deshace un cambio del historial, en segundo plano, y vuelve al historial con el aviso."""
@@ -1156,6 +1215,8 @@ def make_handler(app: App):
             if past := past_text(first.get("pasados", "")):
                 notice += (f"<p class='msg ok' role='status'>{e(past)} Puedes seguir usando el panel; el avance "
                            f"se ve en <a href='/rules'>Reglas</a>.</p>")
+            if ok := first.get("ok", ""):
+                notice += f"<p class='msg ok' role='status'>{e(ok[:300])}</p>"
             if warn := q.get("aviso", [""])[0]:
                 notice += f"<p class='msg error' role='alert'>{e(warn[:300])}</p>"
             self.loading(label, csrf, "/api/asuntos?" + query, before=back + notice)
@@ -1282,9 +1343,20 @@ def make_handler(app: App):
                         ("Orden", [(lhref(orden=k), n, k == order) for k, n in MAIL_ORDERS])])
                     + f"<p class='note'>{e(acc.id)} · {e(dict(stats.PERIODS)[period])} · "
                     f"mostrando {len(msgs)} de {total} (leído ahora de Gmail, no se guarda)</p>"
-                    + (self.review_list(msgs, choices, review_card) if review else
+                    + (self.review_suggestions(s, acc, csrf, period) + self.review_list(msgs, choices, review_card) if review else
                        f"<div class='card'>{bulk}<div class='scroll'><table class='stack subjects'><tr>{head_pick}<th>Fecha</th>"
                        f"<th>Remitente</th><th>Asunto</th></tr>{rows}</table></div></div>")), datos
+
+        @staticmethod
+        def review_suggestions(s: Settings, acc: Account, csrf: str, period: str) -> str:
+            if not s.db_path.exists():
+                return ""
+            db = dbm.connect(s.db_path)
+            try:
+                items = suggestions(db, s, acc.id)
+            finally:
+                db.close()
+            return suggestions_card(items, csrf, {"volver": "review", "period": period})
 
         @staticmethod
         def review_list(msgs, choices, card) -> str:
@@ -1299,9 +1371,25 @@ def make_handler(app: App):
                 intro += "<p class='msg error'>No tienes etiquetas propias en Gmail a las que mover estos correos.</p>"
             return f"<section class='glass-zone'>{intro}<div class='review-list'>{''.join(map(card, msgs))}</div></section>"
 
-        def rules_page(self, s: Settings, csrf):
-            parts = ["<h1>Reglas</h1><p class='note'>Solo lectura. Se editan en config/rules/ "
-                     "y con <code>roost learn --apply</code>. Las manuales mandan sobre las aprendidas.</p>"]
+        def rules_page(self, s: Settings, csrf, first: dict | None = None):
+            first = first or {}
+            parts = ["<h1>Reglas</h1><p class='note'>Se editan en config/rules/ y con <code>roost learn --apply</code>; "
+                     "desde el panel se añaden al clasificar a mano y con las sugeridas. Las manuales mandan sobre "
+                     "las aprendidas.</p>"]
+            if ok := first.get("ok", ""):
+                parts.append(f"<p class='msg ok' role='status'>{e(ok[:300])}</p>")
+            if past_text(first.get("pasados", "")):
+                parts.append("<p class='msg ok' role='status'>Aplicando la regla a sus correos anteriores en "
+                             "segundo plano: el avance se ve abajo.</p>")
+            if warn := first.get("aviso", ""):
+                parts.append(f"<p class='msg error' role='alert'>{e(warn[:300])}</p>")
+            if s.db_path.exists():
+                db = dbm.connect(s.db_path)
+                try:
+                    items = [x for a in s.accounts for x in suggestions(db, s, a.id)]
+                finally:
+                    db.close()
+                parts.append(suggestions_card(items, csrf, {}))
             if s.security_label:
                 parts.append(f"<p class='note'>Seguridad activada: los correos cuyo asunto hable de un problema de "
                              f"seguridad van a <span class='chip'>{e(s.security_label)}</span> antes que cualquier regla.</p>")

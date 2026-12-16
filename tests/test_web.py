@@ -788,7 +788,7 @@ def test_review_moves_email_to_chosen_label(review):
     assert "nuevo@tienda.test" not in body  # ya no está en la lista
     s = state["app"].load_settings()
     db = dbm.connect(s.db_path)
-    assert db.execute("SELECT label, rule_source, applied FROM messages WHERE msgid='g7'").fetchone() == ("Compras", "manual", 1)
+    assert db.execute("SELECT label, rule_source, applied FROM messages WHERE msgid='g7'").fetchone() == ("Compras", "panel", 1)
     db.close()
     assert not (s.rules_dir / "uno.toml").exists()  # sin marcar la casilla no se crea regla
 

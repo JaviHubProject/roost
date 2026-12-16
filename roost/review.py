@@ -96,7 +96,7 @@ def move(s: Settings, account: Account, opener: Opener, db, items: list[tuple[st
                 # quitarlo de la última haría que Gmail aplicase su ajuste de borrado.
                 if not (label in visible or "\\Inbox" in now) or not g.drop_from_label(from_label, m.msgid):
                     stuck += 1
-            dbm.record(db, account.id, m.msgid, to_utc_iso(m.date), m.sender, label, "manual", 1)
+            dbm.record(db, account.id, m.msgid, to_utc_iso(m.date), m.sender, label, "panel", 1)  # ver suggest.py
     db.commit()
     if stuck:
         raise ReviewError(f"Gmail les ha puesto «{label}», pero a {stuck} no les ha quitado «{from_label}». "

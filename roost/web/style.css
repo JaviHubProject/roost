@@ -475,3 +475,13 @@ table.senders td{vertical-align:middle}
   .tooltfil{display:flex}
   table.senders td.bar{display:none}
 }
+
+/* Historial, sugerencias de reglas y estado del worker */
+a.button.small,button.small{min-height:34px;padding:6px 14px;font-size:.8rem}
+table.history td{vertical-align:middle}
+table.history td form{margin:0}
+.suggest-list{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:10px}
+.suggest-list form{display:flex;flex-wrap:wrap;align-items:center;gap:8px 14px;margin:0}
+.suggest-list form>span:first-of-type{flex:1 1 260px;overflow-wrap:anywhere}
+.suggest-list .switch.pasados{padding-left:0}
+p.note.worker{margin:0 0 8px}
