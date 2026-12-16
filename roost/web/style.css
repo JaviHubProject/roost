@@ -184,7 +184,7 @@ a.back:hover{color:var(--txt);background:rgba(255,255,255,.07)}
 .login input{text-align:center}
 .login button{width:100%}
 
-/* Animación de carga (ver LOADER en server.py y app.js): el logo solo, centrado bajo la cabecera
+/* Animación de carga (ver LOADER en ui.py y app.js): el logo solo, centrado bajo la cabecera
    y el menú, con "Consultando Gmail…". app.js la quita al llegar los datos, que entran con un
    fundido de 0,3 s. Aparece con 0,25 s de retraso para que no destelle si los datos estaban en caché. */
 .loader{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;min-height:55vh;color:var(--mut);animation:fade .3s .25s both}
@@ -268,7 +268,7 @@ form.review .switch{grid-column:1/-1}
   form.review{grid-template-columns:minmax(0,1fr)}.glass-btn{width:100%;padding:12px 20px}}
 
 
-/* «Por revisar»: una tarjeta de cristal por correo (ver review_card en server.py) */
+/* «Por revisar»: una tarjeta de cristal por correo (ver review_card en correos.py) */
 .glass-zone{margin:6px 0 18px}
 .glass{border-radius:var(--r)}
 .glass-intro,.glass-empty{padding:15px 19px;margin-bottom:14px}
@@ -300,7 +300,7 @@ form.review .switch > span:last-child,form.bulk .switch > span:last-child{min-wi
 .switch.pasados{padding-left:18px}
 .jobs td.state .badge{white-space:nowrap}
 
-/* Estadísticas por carpetas (label_tree en server.py): desplegables <details> como en Gmail */
+/* Estadísticas por carpetas (label_tree en resumen.py): desplegables <details> como en Gmail */
 .tree,.tree ul{list-style:none;margin:0;padding:0}
 .tree ul{margin-left:9px;padding-left:12px;border-left:1px solid var(--line2)}
 .trow{display:grid;grid-template-columns:14px minmax(0,1fr) auto 38%;align-items:center;gap:10px;padding:10px 10px 10px 4px;border-bottom:1px solid var(--line);font-size:.92rem}
@@ -360,7 +360,7 @@ table.subjects tr:has(td.pick input:checked) td{background:rgba(127,176,255,.09)
   h1{font-size:1.4rem}
   .card{padding:15px;border-radius:20px}
   /* como los chips de Kalorika: fila desplazable de píldoras de cristal sueltas */
-  /* Filtros en una sola fila: desplegables (filter_bar en server.py) en lugar de las píldoras */
+  /* Filtros en una sola fila: desplegables (filter_bar en ui.py) en lugar de las píldoras */
   .filters{display:none}
   .filterbar{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;margin:8px 0 14px}
   .filterbar.n2{grid-template-columns:repeat(2,minmax(0,1fr))}
@@ -444,7 +444,7 @@ h2::before{background:linear-gradient(180deg,#fff,var(--acc))}
 @media(prefers-reduced-transparency:reduce){.dd .menu{background:var(--card2);-webkit-backdrop-filter:none;backdrop-filter:none}
   .dd .val{background:var(--card);-webkit-backdrop-filter:none;backdrop-filter:none}}
 p.note.fetched{text-align:center;margin-left:auto;margin-right:auto}
-/* Abrir el correo en Gmail (gmail_link en server.py) */
+/* Abrir el correo en Gmail (gmail_link en ui.py) */
 .sr{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap;border:0}
 a.open-gmail{align-self:flex-start;display:inline-flex;align-items:center;gap:6px;min-height:34px;padding:6px 14px;border-radius:999px;
   font-size:.8rem;font-weight:800;color:var(--txt);text-decoration:none;background:linear-gradient(160deg,rgba(255,255,255,.12),rgba(255,255,255,.05));
