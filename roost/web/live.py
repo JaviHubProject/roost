@@ -43,6 +43,7 @@ class LiveCounts:
     error: str = ""
     timed_out: bool = False
     pending: bool = False  # aún consultándose (get con wait_for=False): la página lo pide luego aparte
+    busy: str = ""  # cambios en marcha en esa cuenta (p. ej. «Aplicando regla…»): no se lee hasta que acaben
 
 
 def in_background(fn, *args) -> Future:

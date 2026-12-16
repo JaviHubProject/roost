@@ -91,6 +91,11 @@ class BackfillQueue:
                 self._thread.start()
         return job
 
+    def busy(self, account: str) -> bool:
+        """Si esa cuenta tiene alguna tarea pendiente o en curso."""
+        with self._lock:
+            return any(j.account == account and j.state in ("pendiente", "en curso") for j in self._jobs)
+
     def jobs(self) -> list[Backfill]:
         """Las tareas, de la más nueva a la más antigua."""
         with self._lock:
@@ -112,20 +117,21 @@ class BackfillQueue:
                         self._thread = None
                         return
                 continue
-            job.state = "en curso"
+            job.state, state = "en curso", "error"
             try:
                 with opener() as g:
                     run(job, g)
-                job.state = "hecho"
+                state = "hecho"
                 log.info("Correos anteriores de %s en %s: %d a «%s»", job.sender, job.account, job.changed, job.label)
             except Exception as ex:  # noqa: BLE001 - se enseña en el panel
-                job.state, job.error = "error", "No se pudo completar en Gmail."
+                job.error = "No se pudo completar en Gmail."
                 log.error("Correos anteriores de %s en %s: %s", job.sender, job.account, ex)
             finally:
                 job.finished = datetime.now(timezone.utc)
-                if self.on_done:
+                if self.on_done:  # antes de marcarla terminada: quien mira busy() ya ve las cifras olvidadas
                     try:
                         self.on_done(job)
                     except Exception:  # noqa: BLE001
                         pass
+                job.state = state
                 self._q.task_done()

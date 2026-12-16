@@ -274,6 +274,10 @@ window.addEventListener("pageshow", (ev) => {
     sumarTotal();
   }
 
+  // Cuenta con cambios en marcha en Gmail (una regla aplicándose…): se pregunta cada pocos segundos,
+  // sin el límite de espera de una consulta normal, hasta HASTA_OCUPADA; después, aviso.
+  const HASTA_OCUPADA = Date.now() + 30 * 60 * 1000;
+
   function cargarCuenta(tarjeta) {
     const control = new AbortController();
     const reloj = setTimeout(() => control.abort(), (Number(tarjeta.dataset.timeout) || 35) * 1000);
@@ -285,6 +289,13 @@ window.addEventListener("pageshow", (ev) => {
       .then((r) => r.json().catch(() => ({})).then((j) => ({ r, j })))
       .then(({ r, j }) => {
         if (j.redirect) { location.href = j.redirect; return; }
+        if (r.ok && j.ocupada) {
+          const p = tarjeta.querySelector(".loader p");
+          if (p) p.textContent = j.ocupada;
+          if (Date.now() > HASTA_OCUPADA) falloCuenta(tarjeta, "Sigue cambiando cosas en Gmail. Recarga más tarde.");
+          else setTimeout(() => cargarCuenta(tarjeta), 3000);
+          return;
+        }
         const nueva = r.ok && typeof j.html === "string" ? nodo(j.html) : null;
         if (!nueva) { falloCuenta(tarjeta, j.error || "No se pudieron cargar los datos (error " + r.status + ")."); return; }
         const vieja = casilla(tarjeta.dataset.cuenta);

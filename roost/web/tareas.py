@@ -62,6 +62,11 @@ class Tareas:
                 threading.Thread(target=self._worker, args=(account,), daemon=True).start()
         return task
 
+    def busy(self, account: str) -> bool:
+        """Si esa cuenta tiene alguna tarea pendiente o en curso."""
+        with self._lock:
+            return account in self._running
+
     def get(self, task_id: str) -> Tarea | None:
         with self._lock:
             return self._tasks.get(task_id)

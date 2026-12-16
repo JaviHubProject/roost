@@ -254,7 +254,8 @@ def account_tile(c: live.LiveCounts, href: str) -> str:
 def account_datos(c: live.LiveCounts) -> dict:
     return {"cuenta": c.account, "total": c.total, "leido": c.fetched_at.isoformat(timespec="seconds"),
             "etiquetas": [{"etiqueta": lab, "correos": n} for lab, n in c.by_label],
-            "error": c.error or None, "tiempo_agotado": c.timed_out, "pendiente": c.pending}
+            "error": c.error or None, "tiempo_agotado": c.timed_out, "pendiente": c.pending,
+            "ocupada": c.busy or None}
 
 
 def result_text(r: dict) -> str:
@@ -381,6 +382,15 @@ class App:
         self.backfill = BackfillQueue(on_done=lambda job: self.live.forget(job.account))
         # Clasificar y mover desde el panel con JavaScript: la página no espera a Gmail (ver tareas.py).
         self.tareas = Tareas()
+
+    def busy(self, account_id: str) -> str:
+        """Qué se está cambiando en Gmail en esa cuenta ("" si nada). Mientras tanto sus cifras no
+        valen: Estadísticas la enseña cargando hasta que termine."""
+        if self.backfill.busy(account_id):
+            return "Aplicando regla…"
+        if self.tareas.busy(account_id):
+            return "Clasificando…"
+        return ""
 
     def queue_backfill(self, vault, acc: Account, senders, label: str, remove: str) -> int:
         """Encola aplicar la regla `label` a los correos anteriores de cada remitente. Devuelve cuántos."""
@@ -745,9 +755,16 @@ def make_handler(app: App):
             period, account, order, shown = self.stats_args(s, q)
             accounts = [a.id for a in s.accounts]
             opener = app.opener_factory(vault)
-            counts = app.live.get(shown, period, stats.period_start(period, s.tz), opener, deadline=app.deadline,
-                                  latest=order == "recientes",  # fechas solo con «Más reciente»: son más consultas
-                                  wait_for=not parts)
+            # Por partes, las cuentas con cambios en marcha (una regla aplicándose…) salen cargando y no
+            # se leen: sus cifras estarían a medias. app.js las pide cuando terminan.
+            busy = {a.id: app.busy(a.id) for a in shown} if parts else {}
+            got = app.live.get([a for a in shown if not busy.get(a.id)], period, stats.period_start(period, s.tz),
+                               opener, deadline=app.deadline,
+                               latest=order == "recientes",  # fechas solo con «Más reciente»: son más consultas
+                               wait_for=not parts)
+            got = {c.account: c for c in got}
+            now = datetime.now(timezone.utc)
+            counts = [got.get(a.id) or live.LiveCounts(a.id, now, pending=True, busy=busy[a.id]) for a in shown]
             if app.prefetch:  # el resto de periodos de todas las cuentas, para que cambiar de filtro sea inmediato
                 app.live.prefetch(s.accounts, {k: stats.period_start(k, s.tz) for k, _ in stats.PERIODS}, opener)
             db = dbm.connect(s.db_path)
@@ -836,7 +853,7 @@ def make_handler(app: App):
                         f"data-timeout='{app.deadline + 5:g}' aria-busy='true'><h2>{e(c.account)}</h2>"
                         "<div class='loader mini' role='status'>"
                         "<img class='roost-anim' src='/loader.png' alt='' width='56' height='56'>"
-                        "<p>Consultando Gmail…</p></div></div>")
+                        f"<p>{e(c.busy or 'Consultando Gmail…')}</p></div></div>")
             head = f"<h2>{e(c.account)} <small>leído {e(_when(c.fetched_at, s))}</small></h2>"
             attrs = f"class='card' data-cuenta='{e(c.account)}'"
             if c.error:
@@ -861,6 +878,10 @@ def make_handler(app: App):
             acc = next((a for a in s.accounts if a.id == want), None)
             if acc is None:
                 return "<div class='card'><p class='error'>Cuenta no válida.</p></div>", {"error": "Cuenta no válida."}, {}
+            if busy := app.busy(acc.id):  # aún cambiando cosas en Gmail: app.js vuelve a preguntar en unos segundos
+                c = live.LiveCounts(acc.id, datetime.now(timezone.utc), pending=True, busy=busy)
+                tile = account_tile(c, stats_href(period, account, order, account=c.account))
+                return self.account_card(s, c, period, account, order), account_datos(c), {"tile": tile, "ocupada": busy}
             [c] = app.live.get([acc], period, stats.period_start(period, s.tz), app.opener_factory(vault),
                                deadline=app.deadline, latest=order == "recientes")
             tile = account_tile(c, stats_href(period, account, order, account=c.account))

@@ -1610,3 +1610,68 @@ def test_task_queue_runs_one_at_a_time_per_account():
     assert [(t.state, t.message) for t in tasks] == [
         ("hecho", "hecho 0"), ("hecho", "hecho 1"), ("error", "visible"), ("error", "falló"), ("hecho", "hecho 4")]
     assert q.get(tasks[0].id) is tasks[0] and q.get("x") is None
+
+
+# ---------- Cuenta con cambios en marcha: sale cargando hasta que terminan ----------
+
+def test_account_with_task_running_shows_loading_until_done(env):
+    c, state, _ = env
+    c.login()
+    app, gate = state["app"], threading.Event()
+    app.tareas.add("uno", lambda: gate.wait(5) and "hecho", "falló")
+    _, data = c.req("GET", "/api/estadisticas?period=30d&partes=1")
+    j = json.loads(data)
+    assert "class='card pendiente'" in j["html"] and "<p>Clasificando…</p>" in j["html"]
+    assert j["datos"]["cuentas"][0]["ocupada"] == "Clasificando…" and "<b data-total-general>…</b>" in j["html"]
+    _, data = c.req("GET", "/api/cuenta?account=uno&period=30d")
+    j = json.loads(data)
+    assert j["ocupada"] == "Clasificando…" and "data-pendiente='1'" in j["tile"]
+    assert state["opens"] == 0  # con cambios a medias no se lee Gmail
+    gate.set()
+    app.tareas.wait(5)
+    _, data = c.req("GET", "/api/cuenta?account=uno&period=30d")
+    j = json.loads(data)
+    assert "ocupada" not in j and j["datos"]["total"] == 1 and state["opens"] == 1
+
+
+def test_account_applying_rule_to_past_emails_shows_it(env):
+    from roost.backfill import Backfill
+    c, state, _ = env
+    c.login()
+    app, gate = state["app"], threading.Event()
+
+    class Slow:
+        def __enter__(self):
+            gate.wait(5)
+            raise OSError("sin red")
+
+        def __exit__(self, *a):
+            return False
+
+    seen = []
+    app.backfill.on_done = lambda job: seen.append((job.state, app.busy("uno")))
+    app.backfill.add(Backfill("uno", "a@x.test", "Compras"), Slow)
+    _wait_until(lambda: app.busy("uno") == "Aplicando regla…")
+    _, data = c.req("GET", "/api/cuenta?account=uno&period=30d")
+    assert json.loads(data)["ocupada"] == "Aplicando regla…"
+    gate.set()
+    app.backfill.wait(5)
+    # las cifras se olvidan antes de darla por terminada: quien deja de verla ocupada lee lo nuevo
+    assert seen == [("en curso", "Aplicando regla…")] and app.busy("uno") == ""
+
+
+def test_busy_accounts_ignored_without_parts(env):
+    """Sin partes (JSON sin app.js) se lee como siempre."""
+    c, state, _ = env
+    c.login()
+    gate = threading.Event()
+    state["app"].tareas.add("uno", lambda: gate.wait(5) and "x", "f")
+    _, data = c.req("GET", "/api/estadisticas?period=30d")
+    gate.set()
+    assert json.loads(data)["datos"]["total"] == 1
+
+
+def test_js_keeps_asking_while_account_busy(env):
+    c, *_ = env
+    _, js = c.req("GET", "/app.js")
+    assert "j.ocupada" in js and "HASTA_OCUPADA" in js
