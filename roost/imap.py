@@ -94,6 +94,9 @@ class Message:
     sender_display: str = ""
     subject: str = ""
     date: str = ""  # cabecera Date tal cual
+    size: int = 0  # bytes (RFC822.SIZE), solo si se pidió con details
+    unsubscribe: str = ""  # cabecera List-Unsubscribe tal cual, solo si se pidió con details
+    unread: bool = False  # sin \\Seen; solo si se pidió con details
 
     @property
     def user_labels(self) -> list[str]:
@@ -115,6 +118,10 @@ def parse_fetch(resp: list) -> list[Message]:
             m.msgid = g.group(1)
         if g := re.search(r"X-GM-THRID (\d+)", meta):
             m.thrid = g.group(1)
+        if g := re.search(r"RFC822\.SIZE (\d+)", meta):
+            m.size = int(g.group(1))
+        if g := re.search(r"(?<![-\w])FLAGS \(([^)]*)\)", meta):
+            m.unread = "\\Seen" not in g.group(1).split()
         m.labels = parse_gm_labels(meta)
         hdr = email.message_from_bytes(item[1])
         frm = hdr.get("From", "")
@@ -123,6 +130,7 @@ def parse_fetch(resp: list) -> list[Message]:
         m.sender_display = f"{name} <{m.sender}>" if name else m.sender
         m.subject = decode_header(hdr.get("Subject", ""))
         m.date = hdr.get("Date", "") or ""
+        m.unsubscribe = " ".join((hdr.get("List-Unsubscribe", "") or "").split())
         msgs.append(m)
     return msgs
 
@@ -186,13 +194,50 @@ class GmailImap:
                 return self.select(parsed[1])
         return False
 
-    def select_all_mail(self, readonly: bool = True) -> bool:
-        """Selecciona "Todos" (\\All), sea cual sea el idioma de Gmail."""
+    def special_folder(self, flag: str) -> str:
+        """Nombre de la carpeta especial con ese atributo (\\All, \\Trash...), sea cual sea el idioma
+        de Gmail; "" si no está visible por IMAP."""
         for line in self._ok(*self.conn.list(), "LIST"):
             parsed = parse_list_line(line) if isinstance(line, bytes) else None
-            if parsed and "\\All" in parsed[0]:
-                return self.select(parsed[1], readonly=readonly)
-        return False
+            if parsed and flag in parsed[0]:
+                return parsed[1]
+        return ""
+
+    def select_all_mail(self, readonly: bool = True) -> bool:
+        """Selecciona "Todos" (\\All), sea cual sea el idioma de Gmail."""
+        name = self.special_folder("\\All")
+        return bool(name) and self.select(name, readonly=readonly)
+
+    # ----- Herramientas: cambios en lote sobre los UID de la carpeta abierta (con escritura) -----
+
+    def trash_many(self, uids: list[bytes]) -> None:
+        """Manda los correos a la Papelera de Gmail (se recuperan durante 30 días): UID MOVE a la
+        carpeta \\Trash, que en Gmail quita el correo de todas sus etiquetas."""
+        trash = self.special_folder("\\Trash")
+        if not trash:
+            raise ImapError("La Papelera no está visible por IMAP (ajustes de Gmail, «Etiquetas»).")
+        for i in range(0, len(uids), FETCH_BATCH):
+            self._ok(*self.conn.uid("MOVE", b",".join(uids[i:i + FETCH_BATCH]), quote_mailbox(trash)), "MOVE")
+
+    def flag_many(self, uids: list[bytes], flag: str) -> None:
+        for i in range(0, len(uids), FETCH_BATCH):
+            self._ok(*self.conn.uid("STORE", b",".join(uids[i:i + FETCH_BATCH]), "+FLAGS", f"({flag})"), "STORE")
+
+    def label_many(self, uids: list[bytes], label: str) -> None:
+        self.ensure_label(label)
+        for i in range(0, len(uids), FETCH_BATCH):
+            self._ok(*self.conn.uid("STORE", b",".join(uids[i:i + FETCH_BATCH]), "+X-GM-LABELS",
+                                    f"({quote_mailbox(label)})"), "STORE")
+
+    def expunge_many(self, uids: list[bytes]) -> None:
+        """Saca los correos de la carpeta abierta (\\Deleted y UID EXPUNGE solo de esos UID). En Gmail,
+        en una etiqueta se la quita y en INBOX los archiva; el correo sigue en «Todos». Quien llama
+        debe comprobar antes que «Todos» está visible por IMAP (si no, Gmail haría lo que diga su
+        ajuste para borrados)."""
+        for i in range(0, len(uids), FETCH_BATCH):
+            chunk = b",".join(uids[i:i + FETCH_BATCH])
+            self._ok(*self.conn.uid("STORE", chunk, "+FLAGS", "(\\Deleted)"), "STORE")
+            self._ok(*self.conn.uid("EXPUNGE", chunk), "EXPUNGE")
 
     def search(self, *criteria: str) -> list[bytes]:
         data = self._ok(*self.conn.uid("SEARCH", None, *criteria), "SEARCH")
@@ -201,14 +246,18 @@ class GmailImap:
     def search_recent_inbox(self, days: int) -> list[bytes]:
         return self.search("X-GM-RAW", f'"in:inbox newer_than:{int(days)}d"')
 
-    def fetch(self, uids: list[bytes], with_subject: bool = False) -> list[Message]:
+    def fetch(self, uids: list[bytes], with_subject: bool = False, details: bool = False) -> list[Message]:
+        """`details`: también el tamaño, si está leído y la cabecera List-Unsubscribe (para Herramientas)."""
         fields = "FROM DATE SUBJECT" if with_subject else "FROM DATE"
+        size = ""
+        if details:
+            fields, size = fields + " LIST-UNSUBSCRIBE", " RFC822.SIZE FLAGS"
         out = []
         for i in range(0, len(uids), FETCH_BATCH):
             chunk = b",".join(uids[i:i + FETCH_BATCH])
             data = self._ok(*self.conn.uid(
                 "FETCH", chunk,
-                f"(X-GM-MSGID X-GM-THRID X-GM-LABELS BODY.PEEK[HEADER.FIELDS ({fields})])"), "FETCH")
+                f"(X-GM-MSGID X-GM-THRID X-GM-LABELS{size} BODY.PEEK[HEADER.FIELDS ({fields})])"), "FETCH")
             out += parse_fetch(data)
         return out
 

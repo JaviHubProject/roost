@@ -451,3 +451,24 @@ a.open-gmail:hover,a.open-gmail:focus-visible{border-color:rgba(255,255,255,.5);
 a.open-gmail-link{color:var(--txt);text-decoration:none}
 a.open-gmail-link::after{content:" ↗";color:var(--acc);font-size:.85em}
 a.open-gmail-link:hover,a.open-gmail-link:focus-visible{text-decoration:underline;text-underline-offset:3px}
+/* ---------- Herramientas (herramientas.py) ---------- */
+.tooltabs{margin:10px 0 14px}
+.toolform,.toolrun{display:flex;flex-direction:column;gap:16px}
+.fgrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,230px),1fr));gap:14px}
+.field small.note{font-size:.76rem}
+.toolform button,.toolrun button{align-self:flex-start;min-width:200px}
+.toolrun{border-color:rgba(239,68,68,.35)}
+.tooltotal{margin:6px 0 0;font-size:1.05rem}
+.tooltotal b{font-size:1.6rem;font-weight:900;font-style:italic}
+.tool-tasks{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:6px;font-weight:700;color:var(--mut)}
+.tool-tasks .ok{color:#B9F5CE}.tool-tasks .error{color:#FFC9C9}
+a.button.small{min-height:34px;padding:6px 14px;font-size:.8rem}
+a.button.ghost{background:rgba(255,255,255,.06);box-shadow:none}
+table.senders td.from{max-width:320px;white-space:normal;overflow-wrap:anywhere;color:var(--txt)}
+table.senders td{vertical-align:middle}
+@media(max-width:640px){
+  .tooltabs{display:flex;flex-wrap:nowrap;overflow-x:auto}
+  .toolform button,.toolrun button{align-self:stretch;width:100%}
+  .tooltfil{display:flex}
+  table.senders td.bar{display:none}
+}

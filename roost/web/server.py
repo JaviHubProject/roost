@@ -26,7 +26,8 @@ from roost.jobs import default_opener, to_utc_iso
 from roost.backfill import Backfill, BackfillQueue, valid_sender
 from roost.review import MAX_MOVE, ReviewError, add_sender_rule, move, reclassify, target_labels
 from roost.vault import Vault, verify_password
-from roost.web import live, stats
+from roost import tools
+from roost.web import herramientas, live, stats
 from roost.web.tareas import TareaError, Tareas
 from roost.web.auth import Sessions, Throttle, ip_allowed
 
@@ -113,7 +114,11 @@ PAST_SWITCH = ("<label class='switch pasados'><input type='checkbox' name='pasad
                "<span>Aplicar también a sus correos anteriores</span></label>")
 
 
-NAV = (("/", "Estadísticas"), ("/rules", "Reglas"), ("/accounts", "Cuentas"))
+NAV = (("/", "Estadísticas"), ("/rules", "Reglas"), ("/tools", "Herramientas"), ("/accounts", "Cuentas"))
+# Páginas de análisis de Herramientas: ruta -> (título, ruta JSON).
+TOOL_PAGES = {"/tools/senders": ("Remitentes", "/api/tools/senders"), "/tools/heavy": ("Pesados", "/api/tools/heavy"),
+              "/tools/unsubscribe": ("Bajas", "/api/tools/unsubscribe"),
+              "/tools/preview": ("Herramientas", "/api/tools/preview")}
 
 
 def page_open(title: str, csrf: str | None = None, active: str = "") -> str:
@@ -542,6 +547,24 @@ def make_handler(app: App):
                     return self.json(404, {"estado": "error", "mensaje": "No se sabe cómo terminó (¿se ha reiniciado "
                                                                          "el panel?). Recarga la página."})
                 return self.json(200, {"estado": task.state, "mensaje": task.message})
+            if url.path == "/tools":
+                first = {k: v[0] for k, v in q.items()}
+                body = herramientas.form_page(s, first, msg=first.get("ok", "")[:300], err=first.get("aviso", "")[:300])
+                return self.send(200, page("Herramientas", body, csrf, active="/tools"))
+            if url.path in TOOL_PAGES:
+                title, api = TOOL_PAGES[url.path]
+                return self.loading(title, csrf, api + "?" + url.query, active="/tools")
+            if url.path.startswith("/api/tools/"):
+                def fmt(d):
+                    return _fmt(d, s)
+                render = {
+                    "/api/tools/preview": lambda: herramientas.preview_api(s, app, vault, q, csrf, fmt, gmail_link),
+                    "/api/tools/senders": lambda: herramientas.senders_api(s, app, vault, q, fmt),
+                    "/api/tools/heavy": lambda: herramientas.heavy_api(s, app, vault, q, fmt, gmail_link),
+                    "/api/tools/unsubscribe": lambda: herramientas.unsubscribe_api(s, app, vault, q, fmt),
+                }.get(url.path)
+                if render:
+                    return self.api(render)
             if url.path == "/rules":
                 return self.send(200, self.rules_page(s, csrf))
             if url.path == "/accounts":
@@ -595,6 +618,14 @@ def make_handler(app: App):
                     return self.send(403, "CSRF", "text/plain; charset=utf-8")
                 move_account(s, f.get("account", ""), -1 if f.get("dir") == "up" else 1)
                 return self.redirect("/accounts")
+            if path == "/tools/run":
+                if not nonce:
+                    return self.json(401, {"error": "La sesión ha caducado.", "redirect": "/login"}) \
+                        if self.wants_json() else self.redirect("/login")
+                if not sess.check_csrf(nonce, f.get("csrf")):
+                    return self.json(403, {"error": "La página ha caducado. Recárgala."}) \
+                        if self.wants_json() else self.send(403, "CSRF", "text/plain; charset=utf-8")
+                return self.tools_post(s, vault, f)
             if path == "/move":
                 if not nonce:
                     return self.json(401, {"error": "La sesión ha caducado.", "redirect": "/login"}) \
@@ -604,6 +635,63 @@ def make_handler(app: App):
                         if self.wants_json() else self.send(403, "CSRF", "text/plain; charset=utf-8")
                 return self.move_post(s, vault, f, self.form_all.get("m", []))
             self.send(404, "No encontrado", "text/plain; charset=utf-8")
+
+        def tools_post(self, s: Settings, vault, f: dict):
+            """Acción en masa de Herramientas, confirmada tras la vista previa. Una tarea en segundo plano
+            por cuenta (con los correos que vio la vista previa, n_<cuenta>). Desde app.js responde con
+            las tareas; sin JavaScript, vuelve a Herramientas con el aviso de que está en marcha."""
+            back = {k: v for k, v in f.items() if k in tools.Filtro.__dataclass_fields__ or k == "account"}  # sin secretos
+
+            def fail(text: str):
+                if self.wants_json():
+                    return self.json(400, {"error": text})
+                return self.redirect("/tools?" + urlencode({**back, "aviso": text}))
+
+            accounts = herramientas.chosen_accounts(s, f.get("account", ""))
+            if accounts is None:
+                return fail("Cuenta no válida.")
+            if f.get("confirmo") != "1":
+                return fail("Marca la casilla de confirmación.")
+            # Puede mandar a la Papelera miles de correos: se pide otra vez la contraseña del panel.
+            ip = self.client_address[0]
+            if app.throttle.blocked(ip):
+                return fail("Demasiados intentos. Espera unos minutos.")
+            if not verify_password(f.get("panel_password", ""), vault.get("web.password_hash")):
+                app.throttle.fail(ip)
+                log.warning("Contraseña del panel incorrecta en Herramientas desde %s", ip)
+                return fail("Contraseña del panel incorrecta.")
+            app.throttle.reset(ip)
+            action, new_label = f.get("action", ""), f.get("new_label", "").strip()
+            try:
+                flt = tools.Filtro.from_form(f)
+                tools.check(flt, action, new_label)
+            except tools.ToolError as ex:
+                return fail(str(ex))
+            seen = {a.id: int(f[f"n_{a.id}"]) for a in accounts if f.get(f"n_{a.id}", "").isdigit()}
+            targets = [a for a in accounts if seen.get(a.id)]
+            if not targets:
+                return fail("En la vista previa no había correos. Repítela.")
+
+            def job(acc):
+                def work() -> str:
+                    try:
+                        with app.opener_factory(vault)(acc) as g:
+                            n = tools.run(g, flt, action, new_label, seen[acc.id])
+                    except tools.ToolError as ex:
+                        raise TareaError(str(ex)) from ex
+                    finally:
+                        app.live.forget(acc.id)  # sus cifras han cambiado
+                    log.info("Herramientas: %s en %s, %d correos", action, acc.id, n)  # sin el filtro (direcciones, asuntos)
+                    return tools.done_text(action, n, new_label, flt.label)
+                return work
+
+            tasks = [{"cuenta": a.id, "tarea": app.tareas.add(a.id, job(a), "No se pudo completar en Gmail. "
+                                                              "Inténtalo de nuevo.").id} for a in targets]
+            if self.wants_json():
+                return self.json(202, {"tareas": tasks})
+            who = ", ".join(a.id for a in targets)
+            return self.redirect("/tools?" + urlencode({**back, "ok": f"En marcha en segundo plano ({who}). "
+                                                        "Repite la vista previa en un rato para ver cómo ha quedado."}))
 
         def move_post(self, s: Settings, vault, f: dict, picked: list[str]):
             """Cambia de etiqueta los correos marcados en la lista de una etiqueta y vuelve a ella.

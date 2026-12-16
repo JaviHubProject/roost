@@ -5,6 +5,11 @@ Formato basado en [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/). V
 ## [Sin publicar]
 
 ### Añadido
+- Sección **Herramientas** en el panel:
+  - *Acciones en masa*: mandar a la Papelera, archivar, marcar como leídos, poner una etiqueta o quitar la del filtro, en una cuenta o en todas. Filtros combinables: etiqueta, remitente o dominio, desde/hasta, antigüedad, asunto, leídos/sin leer, con adjuntos, tamaño mínimo, categoría de Gmail, en la bandeja de entrada o sin etiqueta tuya, y búsqueda extra de Gmail. Primero una vista previa (cuántos y los más recientes, sin cambiar nada); para aplicar, confirmación y contraseña del panel. Se hace en segundo plano, una tarea por cuenta. Los destacados no se tocan nunca, nada se borra para siempre y, si aparecen bastantes más correos que en la vista previa, se para.
+  - *Remitentes*: quién te manda más correo en 30 días, 3 meses o 1 año (correos, sin leer y espacio).
+  - *Pesados*: los correos de más de 2, 5, 10 o 25 MB, de mayor a menor.
+  - *Bajas*: boletines con enlace de baja (`List-Unsubscribe`, solo `https:` o `mailto:`), que abres tú.
 - Abrir un correo en Gmail: botón *Abrir en Gmail* en las tarjetas de *Por revisar*, y el asunto enlazado en la lista de una etiqueta. Abre la cuenta correcta (`?authuser=<correo>`; con `/mail/u/<correo>/` Gmail daba «Temporary Error (404)» si esa cuenta no tenía sesión en el navegador). Con `nomobile=1` también abre el correo en el móvil: la versión móvil de Gmail web lo perdía y acababa en la bandeja. No abre la app de Gmail: no hay enlace para abrir un correo concreto en ella. En el móvil lo abre la app de Gmail si el sistema le deja abrir los enlaces de mail.google.com; si no, el navegador.
 - *Cuentas*: botones ↑ ↓ para elegir en qué orden salen las cuentas en *Estadísticas* (cifras, pestañas y tarjetas). Se guarda en `data/roost.db`; `config/roost.toml` no se toca.
 - *Estadísticas*: orden «Más reciente», con la etiqueta que recibió el último correo arriba y la fecha de ese correo al lado.

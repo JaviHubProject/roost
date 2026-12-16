@@ -18,6 +18,10 @@ class FakeGmail:
         self.sticky_remove = False
         self.drop_works = True  # \Deleted + UID EXPUNGE en la carpeta de la etiqueta sí la quita
         self.dropped = []  # (msgid, etiqueta)
+        self.raw_queries = []  # búsquedas X-GM-RAW de Herramientas
+        self.trashed = []  # uid
+        self.expunged = []  # (carpeta, uid)
+        self.special = {"\\All": "[Gmail]/Todos", "\\Trash": "[Gmail]/Papelera"}
 
     def __enter__(self):
         return self
@@ -43,9 +47,26 @@ class FakeGmail:
         self.selected, self.readonly = "ALL", readonly
         return True
 
-    def _in_selected(self):
+    @staticmethod
+    def _raw_match(m, raw):
+        """Lo justo de la búsqueda de Gmail para probar Herramientas; el resto de términos se ignora."""
+        for term in raw.split():
+            if term.startswith("from:") and term[5:] != "me" and term[5:] not in m.sender:
+                return False
+            if term == "-is:starred" and "\\Starred" in m.labels:
+                return False
+            if term == "in:inbox" and "\\Inbox" not in m.labels:
+                return False
+            if term.startswith("larger:") and m.size < int(term[7:-1]) * 1024 * 1024:
+                return False
+            if term.startswith("label:") and term[6:] not in [l.lower().replace(" ", "-").replace("/", "-")
+                                                              for l in m.user_labels]:
+                return False
+        return True
+
+    def _in_selected(self, all_mail=False):
         for m in self.messages.values():
-            if self.selected == "ALL" and m.user_labels:  # como has:userlabels
+            if self.selected == "ALL" and (all_mail or m.user_labels):  # como has:userlabels
                 yield m
             elif self.selected == "INBOX" and "\\Inbox" in m.labels:
                 yield m
@@ -55,6 +76,10 @@ class FakeGmail:
                 yield m
 
     def search(self, *criteria):
+        if len(criteria) == 2 and criteria[0] == "X-GM-RAW" and any(
+                k in criteria[1] for k in ("-is:starred", "-from:me", "larger:")):
+            self.raw_queries.append(criteria[1])
+            return [m.uid.encode() for m in self._in_selected(all_mail=True) if self._raw_match(m, criteria[1][1:-1])]
         if len(criteria) == 2 and criteria[0] == "X-GM-RAW" and criteria[1].startswith('"from:'):
             # Como Gmail, from: es una búsqueda aproximada: también encuentra direcciones que lo contienen.
             who = criteria[1][len('"from:'):-1]
@@ -68,7 +93,7 @@ class FakeGmail:
     def search_recent_inbox(self, days):
         return [m.uid.encode() for m in self._in_selected()]
 
-    def fetch(self, uids, with_subject=False):
+    def fetch(self, uids, with_subject=False, details=False):
         # Como Gmail: sin with_subject no llega el asunto. La copia comparte la lista de etiquetas.
         found = [self.messages[u.decode()] for u in uids if u.decode() in self.messages]
         return found if with_subject else [replace(m, subject="") for m in found]
@@ -92,6 +117,31 @@ class FakeGmail:
         self.removed.append((uid, label))
         self.messages[uid].labels.remove(label)
 
+
+    def special_folder(self, flag):
+        return self.special.get(flag, "")
+
+    def trash_many(self, uids):
+        assert not self.readonly
+        for u in uids:
+            m = self.messages.pop(u.decode())
+            self.trashed.append(m.uid)
+
+    def flag_many(self, uids, flag):
+        assert not self.readonly and flag == "\\Seen"
+        for u in uids:
+            self.messages[u.decode()].unread = False
+
+    def label_many(self, uids, label):
+        for u in uids:
+            self.add_label(u, label)
+
+    def expunge_many(self, uids):
+        assert not self.readonly
+        folder = "\\Inbox" if self.selected == "INBOX" else self.selected
+        for u in uids:
+            self.messages[u.decode()].labels.remove(folder)
+            self.expunged.append((self.selected, u.decode()))
 
     def labels_of(self, uid):
         return list(self.messages[uid.decode() if isinstance(uid, bytes) else uid].labels)

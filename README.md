@@ -35,7 +35,16 @@ worker ── reglas (config/rules/*.toml) ──► añade la etiqueta en Gmail
 web ── panel con contraseña ── recuentos y asuntos leídos en vivo de Gmail + actividad de Roost (data/roost.db)
 ```
 
-Lo que hace Roost en Gmail se limita a esto: lee cabeceras sin marcar como leído, crea etiquetas y las añade a los correos de la bandeja de entrada que aún no tienen ninguna etiqueta tuya. No borra, no mueve, no archiva y no envía nada.
+Lo que hace Roost en Gmail por su cuenta se limita a esto: lee cabeceras sin marcar como leído, crea etiquetas y las añade a los correos de la bandeja de entrada que aún no tienen ninguna etiqueta tuya. No borra, no archiva y no envía nada.
+
+Solo cuando tú lo pides en la sección **Herramientas** del panel, y tras ver una vista previa, confirmarlo y volver a escribir la contraseña del panel, cambia correos en masa: los manda a la Papelera (Gmail los guarda 30 días), los archiva, los marca como leídos o les pone o quita una etiqueta. Los destacados no se tocan nunca y nada se borra para siempre.
+
+### Herramientas
+
+- **Acciones en masa** en una cuenta o en todas, con filtros combinables: etiqueta, remitente (dirección o dominio), fechas desde/hasta, antigüedad, asunto, leídos o sin leer, con adjuntos, tamaño mínimo, categoría de Gmail (Promociones, Social…), en la bandeja de entrada o sin etiqueta tuya, y una búsqueda extra con la sintaxis de Gmail.
+- **Remitentes**: quién te manda más correo (cuántos, cuántos sin leer y cuánto ocupan), con acceso directo a sus acciones en masa.
+- **Pesados**: los correos que más ocupan, para liberar espacio.
+- **Bajas**: boletines con enlace para darte de baja (cabecera `List-Unsubscribe`). Roost no lo pulsa: te lo enseña y lo abres tú.
 
 ## Órdenes
 

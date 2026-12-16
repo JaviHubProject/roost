@@ -73,9 +73,9 @@ function enviarEnSegundoPlano(form, datos) {
     });
 }
 
-// Pregunta por la tarea cada segundo (hasta 3 minutos). Resuelve con su mensaje o falla con él.
-function esperarTarea(id) {
-  const hasta = Date.now() + 180000;
+// Pregunta por la tarea cada segundo (hasta 3 minutos, o `ms`). Resuelve con su mensaje o falla con él.
+function esperarTarea(id, ms) {
+  const hasta = Date.now() + (ms || 180000);
   return new Promise((ok, mal) => {
     function mirar() {
       fetch("/api/tarea?id=" + encodeURIComponent(id), { credentials: "same-origin", headers: { Accept: "application/json" } })
@@ -169,9 +169,73 @@ function mover(form) {
     });
 }
 
+// Herramientas: la acción en masa se hace en segundo plano, una tarea por cuenta. Se enseña el estado de
+// cada una hasta que terminan (pueden ser miles de correos: se espera hasta una hora).
+function herramienta(form) {
+  const datos = new URLSearchParams(new FormData(form));
+  const boton = form.querySelector("button");
+  if (boton) boton.disabled = true;
+  form.setAttribute("aria-busy", "true");
+  const lista = document.createElement("ul");
+  lista.className = "tool-tasks";
+  lista.setAttribute("role", "status");
+  form.querySelectorAll(":scope > .tool-tasks, :scope > .ri-estado").forEach((x) => x.remove());
+  form.append(lista);
+  function fila(texto, clase) {
+    const li = document.createElement("li");
+    li.textContent = texto;
+    if (clase) li.className = clase;
+    lista.append(li);
+    return li;
+  }
+  const espera = fila("Enviando…");
+  fetch(form.action, {
+    method: "POST",
+    credentials: "same-origin",
+    headers: { Accept: "application/json", "Content-Type": "application/x-www-form-urlencoded" },
+    body: datos,
+  })
+    .then((r) => r.json().catch(() => ({})).then((j) => ({ r, j })))
+    .then(({ r, j }) => {
+      if (j.redirect) { location.href = j.redirect; return null; }
+      if (!r.ok || !Array.isArray(j.tareas)) throw new Error(j.error || "No se pudo enviar (error " + r.status + ").");
+      espera.remove();
+      return Promise.all(j.tareas.map((t) => {
+        const li = fila(t.cuenta + ": en marcha en Gmail…");
+        return esperarTarea(t.tarea, 3600000)
+          .then((m) => { li.textContent = "✓ " + t.cuenta + ": " + m; li.className = "ok"; })
+          .catch((err) => { li.textContent = t.cuenta + ": " + err.message; li.className = "error"; });
+      }));
+    })
+    .then((hecho) => {
+      if (hecho === null) return;
+      const otra = document.createElement("a");
+      otra.className = "button";
+      otra.href = location.pathname + location.search;
+      otra.textContent = "Repetir la vista previa";
+      form.append(otra);
+    })
+    .catch((err) => {
+      espera.textContent = err.message;
+      espera.className = "error";
+      if (boton) boton.disabled = false;
+      delete form.dataset.enviando;
+    })
+    .finally(() => form.removeAttribute("aria-busy"));
+}
+
+// La etiqueta nueva solo hace falta (y solo se pide) con «Poner una etiqueta».
+document.addEventListener("change", (ev) => {
+  const sel = ev.target.closest("form#herramienta select[name=action]");
+  if (!sel) return;
+  const campo = sel.form.querySelector("input[name=new_label]");
+  if (campo) campo.required = sel.value === "label";
+});
+
 document.addEventListener("submit", (ev) => {
   const form = ev.target;
-  const tipo = form.matches("form.review") ? clasificar : form.matches("form#mover") ? mover : null;
+  const tipo = form.matches("form.review") ? clasificar : form.matches("form#mover") ? mover
+    : form.matches("form#herramienta") ? herramienta : null;
   if (!tipo || !window.fetch) return; // sin fetch: se envía normal, con la capa de espera
   ev.preventDefault();
   if (form.dataset.enviando) return;
