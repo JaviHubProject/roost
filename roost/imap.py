@@ -135,6 +135,27 @@ def parse_fetch(resp: list) -> list[Message]:
     return msgs
 
 
+def parse_label_info(resp: list) -> list[Message]:
+    """Respuesta de FETCH (X-GM-MSGID X-GM-LABELS FLAGS), sin cabeceras."""
+    out = []
+    for item in resp:
+        raw = item[0] if isinstance(item, tuple) else item
+        if not isinstance(raw, bytes):
+            continue
+        meta = raw.decode(errors="replace")
+        uid = re.search(r"UID (\d+)", meta)
+        if not uid:
+            continue
+        m = Message(uid=uid.group(1))
+        if g := re.search(r"X-GM-MSGID (\d+)", meta):
+            m.msgid = g.group(1)
+        if g := re.search(r"(?<![-\w])FLAGS \(([^)]*)\)", meta):
+            m.unread = "\\Seen" not in g.group(1).split()
+        m.labels = parse_gm_labels(meta)
+        out.append(m)
+    return out
+
+
 class ImapError(Exception):
     pass
 
@@ -318,6 +339,57 @@ class GmailImap:
             self.select_all_mail(readonly=False)
         uids = self.search("X-GM-MSGID", msgid)
         return bool(uids) and label not in self.labels_of(uids[0])
+
+    def label_info(self, uids: list[bytes]) -> list[Message]:
+        """Solo id, etiquetas y si está leído (sin cabeceras): para apuntar en el historial cómo
+        estaban los correos antes de cambiarlos."""
+        out = []
+        for i in range(0, len(uids), FETCH_BATCH):
+            data = self._ok(*self.conn.uid("FETCH", b",".join(uids[i:i + FETCH_BATCH]),
+                                           "(X-GM-MSGID X-GM-LABELS FLAGS)"), "FETCH")
+            out += parse_label_info(data)
+        return out
+
+    @staticmethod
+    def _label_arg(label: str) -> str:
+        """Las etiquetas de sistema (\\Inbox, \\Important...) van tal cual; las tuyas, entre comillas."""
+        return label if label.startswith("\\") else quote_mailbox(label)
+
+    def change_labels(self, uids: list[bytes], add: str = "", remove: str = "") -> None:
+        """Pone `add` y quita `remove` (cualquiera puede ser "\\Inbox") a muchos correos de la carpeta
+        abierta. Como relabel_many, úsalo desde «Todos»: Gmail no quita la etiqueta de la carpeta abierta."""
+        if add and not add.startswith("\\"):
+            self.ensure_label(add)
+        for i in range(0, len(uids), FETCH_BATCH):
+            chunk = b",".join(uids[i:i + FETCH_BATCH])
+            if add:
+                self._ok(*self.conn.uid("STORE", chunk, "+X-GM-LABELS", f"({self._label_arg(add)})"), "STORE")
+            if remove:
+                self._ok(*self.conn.uid("STORE", chunk, "-X-GM-LABELS", f"({self._label_arg(remove)})"), "STORE")
+
+    def unflag_many(self, uids: list[bytes], flag: str) -> None:
+        for i in range(0, len(uids), FETCH_BATCH):
+            self._ok(*self.conn.uid("STORE", b",".join(uids[i:i + FETCH_BATCH]), "-FLAGS", f"({flag})"), "STORE")
+
+    def move_to(self, uids: list[bytes], mailbox: str) -> None:
+        """UID MOVE de la carpeta abierta a `mailbox` (para sacar correos de la Papelera)."""
+        for i in range(0, len(uids), FETCH_BATCH):
+            self._ok(*self.conn.uid("MOVE", b",".join(uids[i:i + FETCH_BATCH]), quote_mailbox(mailbox)), "MOVE")
+
+    # ----- IDLE: avisos de correo nuevo -----
+
+    def supports_idle(self) -> bool:
+        """IDLE necesita Python 3.14 o posterior (imaplib.IMAP4.idle) y que el servidor lo anuncie."""
+        return hasattr(self.conn, "idle") and "IDLE" in getattr(self.conn, "capabilities", ())
+
+    def wait_new_mail(self, seconds: int) -> bool:
+        """Espera hasta `seconds` a que llegue correo a la carpeta abierta. True si ha llegado.
+        La conexión debe abrirse con un timeout mayor que `seconds`."""
+        with self.conn.idle(duration=seconds) as idler:
+            for typ, _ in idler:
+                if typ == "EXISTS":
+                    return True
+        return False
 
     def relabel_many(self, uids: list[bytes], add: str, remove: str = "") -> None:
         """Pone `add` (y quita `remove`) a muchos correos, de FETCH_BATCH en FETCH_BATCH por orden.

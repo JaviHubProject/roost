@@ -19,6 +19,7 @@ from importlib import resources
 from urllib.parse import parse_qs, quote, urlencode, urlparse
 
 from roost import db as dbm
+from roost import history
 from roost.accounts import AccountError, add_account, normalize_app_password, set_app_password
 from roost.classify import validate_label
 from roost.config import Account, ConfigError, Settings, load_rules
@@ -385,9 +386,37 @@ class App:
         self.live = live.LiveStats()
         self.prefetch = prefetch  # precargar el resto de periodos al abrir Estadísticas
         # Reglas aplicadas a correos anteriores, en segundo plano; al terminar, las cifras cambian.
-        self.backfill = BackfillQueue(on_done=lambda job: self.live.forget(job.account))
+        self.backfill = BackfillQueue(on_done=self._backfill_done, db_path=self.db_path)
         # Clasificar y mover desde el panel con JavaScript: la página no espera a Gmail (ver tareas.py).
-        self.tareas = Tareas()
+        self.tareas = Tareas(db_path=self.db_path)
+
+    def db_path(self):
+        return self.load_settings().db_path
+
+    def _backfill_done(self, job: Backfill) -> None:
+        """Al terminar una regla en correos anteriores: sus cifras han cambiado y va al historial."""
+        self.live.forget(job.account)
+        if job.error or not job.changes:
+            return
+        db = dbm.connect(self.db_path())
+        try:
+            history.record(db, job.account, "backfill", f"{job.sender} → «{job.label}»", job.changes,
+                           added=job.label, removed=job.remove)
+        finally:
+            db.close()
+
+    def resume(self) -> int:
+        """Vuelve a encolar las reglas en correos anteriores que un reinicio dejó a medias."""
+        s, vault, _ = self.context()
+        n = 0
+        for job in self.backfill.pending():
+            try:
+                acc = s.account(job.account)
+            except ConfigError:
+                continue
+            self.backfill.add(job, lambda acc=acc: self.opener_factory(vault)(acc))
+            n += 1
+        return n
 
     def busy(self, account_id: str) -> str:
         """Qué se está cambiando en Gmail en esa cuenta ("" si nada). Mientras tanto sus cifras no
@@ -460,7 +489,7 @@ def make_handler(app: App):
             """La petición viene de app.js (fetch) y espera JSON en vez de una redirección."""
             return "application/json" in self.headers.get("Accept", "")
 
-        def queue(self, acc: Account, work, failed: str):
+        def queue(self, acc: Account, work, failed: str, what: str = ""):
             """Responde al momento (202) con el id de la tarea; `work()` se hace en segundo plano y
             devuelve el resultado (como en la redirección); app.js pregunta por él en /api/tarea."""
             def run() -> str:
@@ -469,7 +498,7 @@ def make_handler(app: App):
                 except ReviewError as ex:
                     raise TareaError(str(ex)) from ex
                 return " ".join(x for x in (result_text(r), past_text(r.get("pasados", ""))) if x)
-            task = app.tareas.add(acc.id, run, failed)
+            task = app.tareas.add(acc.id, run, failed, what=what)
             return self.json(202, {"tarea": task.id, "estado": task.state})
 
         def json(self, code: int, obj) -> None:
@@ -548,6 +577,15 @@ def make_handler(app: App):
                     return self.json(404, {"estado": "error", "mensaje": "No se sabe cómo terminó (¿se ha reiniciado "
                                                                          "el panel?). Recarga la página."})
                 return self.json(200, {"estado": task.state, "mensaje": task.message})
+            if url.path == "/tools/history":
+                first = {k: v[0] for k, v in q.items()}
+                db = dbm.connect(s.db_path)
+                try:
+                    body = herramientas.history_page(s, db, app.tareas.recent(), csrf,
+                                                     msg=first.get("ok", "")[:300], err=first.get("aviso", "")[:300])
+                finally:
+                    db.close()
+                return self.send(200, page("Historial", body, csrf, active="/tools"))
             if url.path == "/tools":
                 first = {k: v[0] for k, v in q.items()}
                 body = herramientas.form_page(s, first, msg=first.get("ok", "")[:300], err=first.get("aviso", "")[:300])
@@ -627,6 +665,12 @@ def make_handler(app: App):
                     return self.json(403, {"error": "La página ha caducado. Recárgala."}) \
                         if self.wants_json() else self.send(403, "CSRF", "text/plain; charset=utf-8")
                 return self.tools_post(s, vault, f)
+            if path == "/history/undo":
+                if not nonce:
+                    return self.redirect("/login")
+                if not sess.check_csrf(nonce, f.get("csrf")):
+                    return self.send(403, "CSRF", "text/plain; charset=utf-8")
+                return self.undo_post(s, vault, f)
             if path == "/move":
                 if not nonce:
                     return self.json(401, {"error": "La sesión ha caducado.", "redirect": "/login"}) \
@@ -674,26 +718,90 @@ def make_handler(app: App):
             if not targets:
                 return fail("En la vista previa no había correos. Repítela.")
 
+            added, removed = tools.history_args(action, flt, new_label)
+            detail = tools.history_detail(flt)
+            what = history.summary_text(action, detail)
+
             def job(acc):
                 def work() -> str:
+                    changed: list = []
                     try:
                         with app.opener_factory(vault)(acc) as g:
-                            n = tools.run(g, flt, action, new_label, seen[acc.id])
+                            n = tools.run(g, flt, action, new_label, seen[acc.id], log=changed)
                     except tools.ToolError as ex:
                         raise TareaError(str(ex)) from ex
                     finally:
                         app.live.forget(acc.id)  # sus cifras han cambiado
+                        if changed:  # también si falló a medias: lo hecho se puede deshacer
+                            db = dbm.connect(s.db_path)
+                            try:
+                                history.record(db, acc.id, action, detail, changed, added=added, removed=removed)
+                            finally:
+                                db.close()
                     log.info("Herramientas: %s en %s, %d correos", action, acc.id, n)  # sin el filtro (direcciones, asuntos)
                     return tools.done_text(action, n, new_label, flt.label)
                 return work
 
             tasks = [{"cuenta": a.id, "tarea": app.tareas.add(a.id, job(a), "No se pudo completar en Gmail. "
-                                                              "Inténtalo de nuevo.").id} for a in targets]
+                                                              "Inténtalo de nuevo.", what=what).id} for a in targets]
             if self.wants_json():
                 return self.json(202, {"tareas": tasks})
             who = ", ".join(a.id for a in targets)
             return self.redirect("/tools?" + urlencode({**back, "ok": f"En marcha en segundo plano ({who}). "
                                                         "Repite la vista previa en un rato para ver cómo ha quedado."}))
+
+        def undo_post(self, s: Settings, vault, f: dict):
+            """Deshace un cambio del historial, en segundo plano, y vuelve al historial con el aviso."""
+            def back(**kw):
+                return self.redirect("/tools/history?" + urlencode(kw))
+
+            aid = f.get("id", "")
+            db = dbm.connect(s.db_path)
+            try:
+                act = history.get(db, int(aid)) if aid.isdigit() else None
+                if act is None:
+                    return back(aviso="Ese cambio no está en el historial.")
+                try:
+                    acc = s.account(act.account)
+                except ConfigError:
+                    return back(aviso=f"La cuenta {act.account} ya no está configurada.")
+                if act.undone or not history.claim(db, act.id):
+                    return back(aviso="Ese cambio ya se ha deshecho o se está deshaciendo.")
+                if not act.undoable():
+                    history.release(db, act.id)
+                    return back(aviso="Ese cambio ya no se puede deshacer.")
+                its = history.items(db, act.id)
+            finally:
+                db.close()
+
+            def work() -> str:
+                try:
+                    with app.opener_factory(vault)(acc) as g:
+                        n = history.undo(g, act, its)
+                except history.UndoError as ex:
+                    self._release(s, act.id)
+                    raise TareaError(str(ex)) from ex
+                except Exception:
+                    self._release(s, act.id)
+                    raise
+                finally:
+                    app.live.forget(acc.id)
+                log.info("Deshecho el cambio %d en %s: %d correos", act.id, acc.id, n)
+                missing = len(its) - n
+                return (f"Deshecho en {n} correo{'s' if n != 1 else ''}."
+                        + (f" {missing} ya no estaba{'n' if missing != 1 else ''} en Gmail." if missing > 0 else ""))
+
+            app.tareas.add(acc.id, work, "No se pudo deshacer en Gmail. Inténtalo de nuevo.",
+                           what=f"Deshacer: {history.summary_text(act.kind, act.summary)}")
+            return back(ok=f"Deshaciendo en segundo plano ({act.account}). Recarga en un rato para ver cómo ha ido.")
+
+        @staticmethod
+        def _release(s: Settings, action_id: int) -> None:
+            db = dbm.connect(s.db_path)
+            try:
+                history.release(db, action_id)
+            finally:
+                db.close()
 
         def move_post(self, s: Settings, vault, f: dict, picked: list[str]):
             """Cambia de etiqueta los correos marcados en la lista de una etiqueta y vuelve a ella.
@@ -712,6 +820,8 @@ def make_handler(app: App):
                 db = dbm.connect(s.db_path)
                 try:
                     msgs = move(s, acc, app.opener_factory(vault), db, items, from_label, label)
+                    history.record(db, acc.id, "move", f"«{from_label}» → «{label}»",
+                                   [(m.msgid, []) for m in msgs], added=label, removed=from_label)
                     r = {"movidos": len(msgs), "a": label}
                     if f.get("regla") == "1":
                         r["reglas"] = sum(add_sender_rule(s, acc.id, m.sender, label)
@@ -725,7 +835,7 @@ def make_handler(app: App):
 
             failed = "No se pudo cambiar la etiqueta en Gmail. Inténtalo de nuevo."
             if self.wants_json():
-                return self.queue(acc, work, failed)
+                return self.queue(acc, work, failed, f"Cambio de etiqueta: «{from_label}» → «{label}»")
             try:
                 back.update(work())
             except ReviewError as ex:
@@ -751,6 +861,8 @@ def make_handler(app: App):
                 db = dbm.connect(s.db_path)
                 try:
                     m = reclassify(s, acc, app.opener_factory(vault), db, f.get("uid", ""), f.get("msgid", ""), label)
+                    history.record(db, acc.id, "review", f"{m.sender} → «{label}»", [(m.msgid, [])],
+                                   added=label, removed=s.fallback_label)
                     r = {"hecho": label}
                     if f.get("regla") == "1":
                         r["regla"] = "nueva" if add_sender_rule(s, acc.id, m.sender, label) else "ya"
@@ -763,7 +875,7 @@ def make_handler(app: App):
 
             failed = "No se pudo clasificar en Gmail. Inténtalo de nuevo."
             if self.wants_json():
-                return self.queue(acc, work, failed)
+                return self.queue(acc, work, failed, f"Clasificado a mano en «{label}»")
             try:
                 back.update(work())
             except ReviewError as ex:
@@ -1268,6 +1380,8 @@ def _fmt(date_header: str, s: Settings) -> str:
 def serve(s: Settings, host: str = "0.0.0.0") -> int:
     from roost.config import load_settings
     app = App(lambda: load_settings(s.base_dir))
+    if n := app.resume():
+        log.info("Retomadas %d reglas en correos anteriores que un reinicio dejó a medias", n)
     httpd = ThreadingHTTPServer((host, s.web_port), make_handler(app))
     httpd.daemon_threads = True
     log.info("Panel en http://%s:%d (redes permitidas: %s)", host, s.web_port, ", ".join(s.web_allowed_networks))

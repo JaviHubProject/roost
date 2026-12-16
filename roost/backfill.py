@@ -7,8 +7,10 @@ exacta, les pone la etiqueta de la regla y les quita la etiqueta de la que vení
 abierta.
 
 Una sola cola con un solo hilo: las tareas se hacen de una en una, con una conexión cada vez, para
-no abrir muchas conexiones a la misma cuenta. El estado vive en memoria (se pierde al reiniciar el
-panel) y se ve en la página «Reglas».
+no abrir muchas conexiones a la misma cuenta. El estado se ve en la página «Reglas» y, si se da
+`db_path`, se guarda en data/roost.db (tabla backfill_jobs): las tareas pendientes o a medias de
+antes de un reinicio se vuelven a encolar (ver App.resume) y se pueden repetir sin problema,
+porque solo tocan los correos que aún no tienen la etiqueta.
 """
 
 from __future__ import annotations
@@ -20,6 +22,8 @@ import threading
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Callable
+
+from roost import db as dbm
 
 log = logging.getLogger("roost.web")
 
@@ -40,6 +44,8 @@ class Backfill:
     error: str = ""
     created: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
     finished: datetime | None = None
+    id: int | None = None  # fila en data/roost.db
+    changes: list = field(default_factory=list)  # [(X-GM-MSGID, [])] de los cambiados, para el historial
 
 
 def valid_sender(sender: str) -> bool:
@@ -56,6 +62,7 @@ def run(job: Backfill, g) -> None:
     mine = [m for m in g.fetch(uids) if m.sender == job.sender
             and (job.label not in m.labels or (job.remove and job.remove in m.labels))]
     job.found = len(mine)
+    job.changes = [(m.msgid, []) for m in mine if m.msgid]
     if mine:
         g.relabel_many([m.uid.encode() for m in mine], job.label, job.remove)
         if job.remove:
@@ -69,17 +76,82 @@ def run(job: Backfill, g) -> None:
 
 
 class BackfillQueue:
-    def __init__(self, on_done: Callable[[Backfill], None] | None = None):
+    def __init__(self, on_done: Callable[[Backfill], None] | None = None, db_path: Callable | None = None):
         self._q: queue.Queue = queue.Queue()
         self._jobs: list[Backfill] = []
         self._lock = threading.Lock()
         self._thread: threading.Thread | None = None
         self.on_done = on_done
+        self._db_path = db_path
+        self._load()
+
+    # ----- data/roost.db -----
+
+    def _connect(self):
+        return dbm.connect(self._db_path()) if self._db_path else None
+
+    def _load(self) -> None:
+        """Las últimas terminadas, para enseñarlas en «Reglas» también tras un reinicio."""
+        try:
+            db = self._connect()
+            if db is None:
+                return
+            try:
+                rows = db.execute("SELECT id, account, sender, label, remove, state, changed, error, created, finished "
+                                  "FROM backfill_jobs WHERE state IN ('hecho', 'error') "
+                                  "ORDER BY id DESC LIMIT ?", (MAX_KEEP,)).fetchall()
+            finally:
+                db.close()
+        except Exception as ex:  # noqa: BLE001
+            log.warning("Reglas en correos anteriores: no se pudo leer data/roost.db: %s", ex)
+            return
+        for i, acc, sender, label, remove, state, changed, error, created, finished in reversed(rows):
+            self._jobs.append(Backfill(acc, sender, label, remove, state, changed, changed, error,
+                                       datetime.fromisoformat(created),
+                                       datetime.fromisoformat(finished) if finished else None, i))
+
+    def pending(self) -> list[Backfill]:
+        """Las que quedaron pendientes o a medias antes de un reinicio (para volver a encolarlas)."""
+        try:
+            db = self._connect()
+            if db is None:
+                return []
+            try:
+                rows = db.execute("SELECT id, account, sender, label, remove, created FROM backfill_jobs "
+                                  "WHERE state IN ('pendiente', 'en curso') ORDER BY id").fetchall()
+            finally:
+                db.close()
+        except Exception:  # noqa: BLE001
+            return []
+        return [Backfill(acc, sender, label, remove, created=datetime.fromisoformat(created), id=i)
+                for i, acc, sender, label, remove, created in rows]
+
+    def _save(self, job: Backfill) -> None:
+        try:
+            db = self._connect()
+            if db is None:
+                return
+            try:
+                if job.id is None:
+                    job.id = db.execute(
+                        "INSERT INTO backfill_jobs (account, sender, label, remove, state, created) "
+                        "VALUES (?,?,?,?,?,?)", (job.account, job.sender, job.label, job.remove, job.state,
+                                                 dbm.utcnow_iso(job.created))).lastrowid
+                else:
+                    db.execute("UPDATE backfill_jobs SET state=?, changed=?, error=?, finished=? WHERE id=?",
+                               (job.state, job.changed, job.error,
+                                dbm.utcnow_iso(job.finished) if job.finished else None, job.id))
+                db.commit()
+            finally:
+                db.close()
+        except Exception as ex:  # noqa: BLE001
+            log.warning("Reglas en correos anteriores: no se pudo guardar el estado: %s", ex)
 
     def add(self, job: Backfill, opener) -> Backfill:
         """Pone la tarea en la cola. `opener()` abre la conexión de esa cuenta (`with opener() as g`)."""
         if not valid_sender(job.sender):
             raise ValueError("dirección de remitente no válida")
+        self._save(job)
         with self._lock:
             self._jobs.append(job)
             done = [j for j in self._jobs if j.state in ("hecho", "error")]
@@ -118,6 +190,7 @@ class BackfillQueue:
                         return
                 continue
             job.state, state = "en curso", "error"
+            self._save(job)
             try:
                 with opener() as g:
                     run(job, g)
@@ -134,4 +207,5 @@ class BackfillQueue:
                     except Exception:  # noqa: BLE001
                         pass
                 job.state = state
+                self._save(job)
                 self._q.task_done()

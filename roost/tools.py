@@ -226,10 +226,30 @@ def check(flt: Filtro, action: str, new_label: str = "") -> None:
         raise ToolError("Para quitar una etiqueta, elígela en el filtro «Etiqueta».")
 
 
-def run(g, flt: Filtro, action: str, new_label: str = "", seen: int | None = None) -> int:
+def history_args(action: str, flt: Filtro, new_label: str = "") -> tuple[str, str]:
+    """(etiqueta que se pone, etiqueta que se quita) de una acción, para el historial."""
+    return {"archive": ("", "\\Inbox"), "label": (new_label, ""), "unlabel": ("", flt.label)}.get(action, ("", ""))
+
+
+def history_detail(flt: Filtro) -> str:
+    """El filtro en palabras para el historial, sin el texto del asunto ni de la búsqueda extra."""
+    out = []
+    for d in flt.describe():
+        if d.startswith("Asunto con"):
+            d = "Filtro por asunto"
+        elif d.startswith("Búsqueda extra"):
+            d = "Búsqueda extra"
+        out.append(d)
+    return " · ".join(out)
+
+
+def run(g, flt: Filtro, action: str, new_label: str = "", seen: int | None = None,
+        log: list | None = None) -> int:
     """Aplica `action` a los correos que cumplen el filtro. Devuelve cuántos.
     `seen`: cuántos salían en la vista previa; si ahora hay bastantes más, no hace nada (el
-    filtro abarca otros correos de los que se vieron)."""
+    filtro abarca otros correos de los que se vieron).
+    `log`: si se da, se le añaden (X-GM-MSGID, etiquetas de antes) de los correos que cambian de
+    verdad, para el historial (y poder deshacerlo)."""
     check(flt, action, new_label)
     if action in ("archive", "unlabel") and not g.special_folder("\\All"):
         # Sin «Todos» visible, sacar un correo de su última carpeta podría borrarlo (ajuste de Gmail).
@@ -250,6 +270,14 @@ def run(g, flt: Filtro, action: str, new_label: str = "", seen: int | None = Non
                         "Repite la vista previa antes de seguir.")
     if not uids:
         return 0
+    if log is not None:
+        for m in g.label_info(uids):
+            if action == "read" and not m.unread:
+                continue  # ya estaba leído: deshacer no debe marcarlo como no leído
+            if action == "label" and new_label in m.labels:
+                continue  # ya la tenía: deshacer no debe quitársela
+            log.append((m.msgid, [lab for lab in m.labels if lab == "\\Inbox" or not lab.startswith("\\")]
+                        if action == "trash" else []))
     if action == "trash":
         g.trash_many(uids)
     elif action == "read":

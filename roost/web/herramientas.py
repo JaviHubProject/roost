@@ -15,7 +15,7 @@ import logging
 from concurrent.futures import wait
 from urllib.parse import urlencode, urlparse
 
-from roost import tools
+from roost import history, tools
 from roost.config import Settings, load_rules
 from roost.web import live
 
@@ -23,7 +23,7 @@ log = logging.getLogger("roost.web")
 e = html.escape
 
 TABS = (("/tools", "Acciones en masa"), ("/tools/senders", "Remitentes"),
-        ("/tools/heavy", "Pesados"), ("/tools/unsubscribe", "Bajas"))
+        ("/tools/heavy", "Pesados"), ("/tools/unsubscribe", "Bajas"), ("/tools/history", "Historial"))
 
 
 def tabs(active: str) -> str:
@@ -395,3 +395,53 @@ def unsubscribe_api(s: Settings, app, vault, q: dict, fmt):
              "lo confirmas tú. Debajo ves adónde lleva. Hazlo solo con remitentes que reconozcas: con el correo "
              "basura, darse de baja confirma que tu dirección existe.</p>")
     return head + intro + "".join(cards), {"dias": int(days), "cuentas": datos}
+
+
+# ---------- Historial ----------
+
+STATE_BADGE = {"pendiente": "learned", "en curso": "manual", "hecho": "yes", "error": "no"}
+
+
+def history_page(s: Settings, db, tasks, csrf: str, msg: str = "", err: str = "") -> str:
+    """Los cambios hechos desde el panel, con «Deshacer» mientras se pueda, y las últimas tareas."""
+    notice = ((f"<p class='msg ok' role='status'>{e(msg)}</p>" if msg else "")
+              + (f"<p class='msg error' role='alert'>{e(err)}</p>" if err else ""))
+
+    def when(dt) -> str:
+        return dt.astimezone(s.tz).strftime("%d/%m/%Y %H:%M")
+
+    def undo_cell(a: history.Action) -> str:
+        if a.undone:
+            return f"<span class='badge learned'>Deshecho</span> <small class='note'>{e(when(a.undone))}</small>"
+        if not a.undoable():
+            return "<small class='note'>Ya no se puede</small>"
+        return (f"<form method='post' action='/history/undo' data-cargando='Preparando…'>"
+                f"<input type='hidden' name='csrf' value='{e(csrf)}'><input type='hidden' name='id' value='{a.id}'>"
+                f"<button class='small' title='Deshacer este cambio en Gmail'>Deshacer</button></form>")
+
+    acts = history.actions(db)
+    known = {a.id for a in s.accounts}
+    rows = "".join(
+        f"<tr><td class='date'>{e(when(a.created))}</td><td>{e(a.account)}</td>"
+        f"<td><b>{e(history.KINDS.get(a.kind, a.kind))}</b>"
+        + (f"<br><small class='note'>{e(a.summary)}</small>" if a.summary else "")
+        + f"</td><td class='num'>{a.count}</td><td>{undo_cell(a) if a.account in known else ''}</td></tr>"
+        for a in acts)
+    table = (f"<div class='scroll'><table class='stack history'><tr><th>Fecha</th><th>Cuenta</th><th>Cambio</th>"
+             f"<th>Correos</th><th></th></tr>{rows}</table></div>" if acts
+             else "<p class='note'>Aún no has cambiado nada desde el panel.</p>")
+    trows = "".join(
+        f"<tr><td class='date'>{e(when(t.created))}</td><td>{e(t.account)}</td><td>{e(t.what)}</td>"
+        f"<td><span class='badge {STATE_BADGE.get(t.state, 'no')}'>{e(t.state)}</span>"
+        + (f"<br><small class='note'>{e(t.message)}</small>" if t.message else "") + "</td></tr>"
+        for t in tasks)
+    tasks_card = (f"<div class='card'><h2>Tareas recientes</h2><p class='note'>Cómo han terminado los cambios en "
+                  f"segundo plano. Las que se cortaron al reiniciarse el panel no se repiten solas.</p>"
+                  f"<div class='scroll'><table class='stack history'><tr><th>Fecha</th><th>Cuenta</th><th>Tarea</th>"
+                  f"<th>Estado</th></tr>{trows}</table></div></div>") if tasks else ""
+    return (tabs("/tools/history") + notice
+            + f"<p class='note'>Lo que se ha cambiado en Gmail desde el panel: acciones en masa, correos clasificados "
+              f"a mano, cambios de etiqueta y reglas aplicadas a correos anteriores. Se puede deshacer durante "
+              f"{history.UNDO_DAYS} días (lo que Gmail guarda la Papelera). Deshacer no borra la regla que se "
+              f"creara.</p>"
+            + f"<div class='card'><h2>Cambios <span class='count'>{len(acts)}</span></h2>{table}</div>" + tasks_card)

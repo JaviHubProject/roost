@@ -20,6 +20,7 @@ class FakeGmail:
         self.dropped = []  # (msgid, etiqueta)
         self.raw_queries = []  # búsquedas X-GM-RAW de Herramientas
         self.trashed = []  # uid
+        self.trash_box = {}  # uid -> Message: lo que está en la Papelera (sin etiquetas, como en Gmail)
         self.expunged = []  # (carpeta, uid)
         self.special = {"\\All": "[Gmail]/Todos", "\\Trash": "[Gmail]/Papelera"}
 
@@ -74,6 +75,8 @@ class FakeGmail:
                 yield m
             elif self.selected in m.labels:
                 yield m
+        if self.selected == self.special.get("\\Trash"):
+            yield from self.trash_box.values()
 
     def search(self, *criteria):
         if len(criteria) == 2 and criteria[0] == "X-GM-RAW" and any(
@@ -85,9 +88,9 @@ class FakeGmail:
             who = criteria[1][len('"from:'):-1]
             pool = self.messages.values() if self.selected == "ALL" else self._in_selected()
             return [m.uid.encode() for m in pool if who in m.sender]
+        if len(criteria) == 2 and criteria[0] == "X-GM-MSGID":  # en «Todos», todos los correos
+            return [m.uid.encode() for m in self._in_selected(all_mail=True) if m.msgid == criteria[1]]
         found = list(self._in_selected())
-        if len(criteria) == 2 and criteria[0] == "X-GM-MSGID":
-            found = [m for m in found if m.msgid == criteria[1]]
         return [m.uid.encode() for m in found]
 
     def search_recent_inbox(self, days):
@@ -126,6 +129,7 @@ class FakeGmail:
         for u in uids:
             m = self.messages.pop(u.decode())
             self.trashed.append(m.uid)
+            self.trash_box[m.uid] = replace(m, labels=[])
 
     def flag_many(self, uids, flag):
         assert not self.readonly and flag == "\\Seen"
@@ -153,6 +157,51 @@ class FakeGmail:
             self.dropped.append((msgid, label))
         self.selected, self.readonly = "ALL", False  # como el real: deja abierta «Todos»
         return bool(m) and label not in m.labels
+
+    def label_info(self, uids):
+        found = [self.messages[u.decode()] for u in uids if u.decode() in self.messages]
+        return [replace(m, labels=list(m.labels), subject="") for m in found]
+
+    def change_labels(self, uids, add="", remove=""):
+        assert not self.readonly
+        for u in uids:
+            m = self.messages[u.decode() if isinstance(u, bytes) else u]
+            if add and add not in m.labels:
+                m.labels.append(add)
+                self.stored.append((m.uid, add))
+            if remove and remove in m.labels and remove != self.selected:
+                if self.sticky_remove and self.selected == "ALL":
+                    continue
+                m.labels.remove(remove)
+                self.removed.append((m.uid, remove))
+
+    def unflag_many(self, uids, flag):
+        assert not self.readonly and flag == "\\Seen"
+        for u in uids:
+            self.messages[u.decode()].unread = True
+
+    def move_to(self, uids, mailbox):
+        assert not self.readonly and self.selected == self.special.get("\\Trash")
+        for u in uids:
+            m = self.trash_box.pop(u.decode())
+            m.labels = ["\\Inbox"] if mailbox == "INBOX" else [mailbox]
+            self.messages[m.uid] = m
+
+    def ensure_label(self, label):
+        pass
+
+    # IDLE: `new_mail` es lo que devuelve cada espera (True = ha llegado correo).
+    idle = True
+    new_mail = ()
+
+    def supports_idle(self):
+        return self.idle
+
+    def wait_new_mail(self, seconds):
+        self.waits = getattr(self, "waits", 0) + 1
+        if self.waits > len(self.new_mail):
+            raise OSError("fin de la prueba")
+        return self.new_mail[self.waits - 1]
 
     def relabel_many(self, uids, add, remove=""):
         for u in uids:
