@@ -248,6 +248,44 @@ def cmd_digest(args) -> int:
     return 0
 
 
+def cmd_health(args) -> int:
+    """Para el healthcheck del contenedor worker: 0 si ha dado señales hace poco, 1 si no."""
+    from roost import health
+    s = load_settings()
+    if not s.db_path.exists():
+        print("Sin data/roost.db: el worker aún no ha arrancado.")
+        return 1
+    db = dbm.connect(s.db_path)
+    try:
+        h = health.read(db, [a.id for a in s.accounts])
+    finally:
+        db.close()
+    age = h.age()
+    if age is None:
+        print("El worker aún no ha dado señales.")
+        return 1
+    print(f"Última señal del worker hace {age:.0f} s.")
+    for aid, a in h.accounts.items():
+        if a.fails:
+            print(f"  {aid}: {a.fails} fallo(s) seguido(s): {a.error}")
+    return 0 if age <= args.max_age else 1
+
+
+def cmd_backup(args) -> int:
+    from roost import backup
+    s = load_settings()
+    path = backup.make(s, Path(args.output) if args.output else None, with_key=args.with_key)
+    print(f"Copia guardada en {path}")
+    if args.with_key:
+        print("Lleva la clave de cifrado: guárdala donde guardarías tus contraseñas.")
+    else:
+        print("No lleva la clave de cifrado (config/secret.key): guárdala aparte o no podrás leer los secretos.")
+    if args.keep:
+        for old in backup.prune(path.parent, args.keep):
+            print(f"Borrada la copia antigua {old.name}")
+    return 0
+
+
 def cmd_serve(args) -> int:
     from roost.web.server import serve
     return serve(load_settings(), host=args.host)
@@ -324,6 +362,15 @@ def build_parser() -> argparse.ArgumentParser:
     x.add_argument("--host", default="0.0.0.0")
     x.set_defaults(func=cmd_serve)
     sub.add_parser("worker", help="ejecuta las tareas programadas").set_defaults(func=cmd_worker)
+    from roost.health import MAX_AGE
+    x = sub.add_parser("health", help="comprueba que el worker da señales (healthcheck)")
+    x.add_argument("--max-age", type=_positive, default=MAX_AGE, help=f"segundos sin señales tolerados ({MAX_AGE})")
+    x.set_defaults(func=cmd_health)
+    x = sub.add_parser("backup", help="copia de config/ y data/roost.db en data/backups")
+    x.add_argument("--output", "-o", help="carpeta donde dejarla (por defecto data/backups)")
+    x.add_argument("--with-key", action="store_true", help="incluye la clave de cifrado (config/secret.key)")
+    x.add_argument("--keep", type=_positive, help="deja solo las N copias más recientes de esa carpeta")
+    x.set_defaults(func=cmd_backup)
     return p
 
 

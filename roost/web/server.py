@@ -19,7 +19,7 @@ from importlib import resources
 from urllib.parse import parse_qs, quote, urlencode, urlparse
 
 from roost import db as dbm
-from roost import history
+from roost import health, history
 from roost.accounts import AccountError, add_account, normalize_app_password, set_app_password
 from roost.classify import validate_label
 from roost.config import Account, ConfigError, Settings, load_rules
@@ -301,6 +301,50 @@ def gmail_link(email: str, msgid: str) -> str:
     if not msgid.isdigit():
         return ""
     return f"https://mail.google.com/mail/?authuser={quote(email, safe='@')}&nomobile=1#all/{int(msgid):x}"
+
+
+def ago(seconds: float) -> str:
+    seconds = max(0, int(seconds))
+    if seconds < 90:
+        return "hace un momento"
+    if seconds < 5400:
+        return f"hace {round(seconds / 60)} min"
+    if seconds < 172800:
+        return f"hace {round(seconds / 3600)} h"
+    return f"hace {round(seconds / 86400)} días"
+
+
+def worker_notice(s: Settings, h: health.WorkerHealth, now: datetime | None = None) -> str:
+    """Estado del worker (el que clasifica el correo) y de cada cuenta, para Resumen."""
+    now = now or datetime.now(timezone.utc)
+    out = ""
+    if h.heartbeat is None:
+        out += ("<p class='msg error' role='alert'>El worker aún no ha dado señales: hasta que arranque no se "
+                "clasifica el correo. Con Docker, mira <code>docker compose ps</code>.</p>")
+    elif not h.alive(now=now):
+        out += (f"<p class='msg error' role='alert'>El worker no da señales desde el {e(_when(h.heartbeat, s))}: "
+                f"no se está clasificando el correo. Mira <code>docker compose ps</code> y "
+                f"<code>docker compose logs worker</code>.</p>")
+    for aid, a in h.accounts.items():
+        if a.fails:
+            since = f" desde el {_when(a.error_at, s)}" if a.error_at else ""
+            out += (f"<p class='msg error' role='alert'>{e(aid)}: no se ha podido clasificar "
+                    f"({a.fails} {'vez' if a.fails == 1 else 'veces seguidas'}{e(since)}): {e(a.error[:200])}</p>")
+    if h.heartbeat is not None and h.alive(now=now):
+        oks = [a.ok for a in h.accounts.values() if a.ok]
+        last = f" · última clasificación {ago((now - max(oks)).total_seconds())}" if oks else ""
+        out += f"<p class='note worker'>Worker activo{e(last)}.</p>"
+    return out
+
+
+def read_health(s: Settings) -> health.WorkerHealth:
+    if not s.db_path.exists():
+        return health.WorkerHealth()
+    db = dbm.connect(s.db_path)
+    try:
+        return health.read(db, [a.id for a in s.accounts])
+    finally:
+        db.close()
 
 
 def _label_href(account: str, label: str, period: str) -> str:
@@ -1034,7 +1078,7 @@ def make_handler(app: App):
                         ("Cuenta", [(link(account=""), "Todas", not account)]
                          + [(link(account=a), a, a == account) for a in accounts]),
                         ("Orden", [(link(orden=k), n, k == order) for k, n in ORDERS])])
-                    + f"{retry}{fetched}<div class='tiles'>{tiles}</div>"
+                    + f"{worker_notice(s, read_health(s))}{retry}{fetched}<div class='tiles'>{tiles}</div>"
                     f"<div class='grid'>{''.join(blocks) or '<p>No hay cuentas configuradas.</p>'}</div>"
                     f"{roost_card}")
             datos = {
@@ -1333,10 +1377,21 @@ def make_handler(app: App):
                 return (f"<td class='order'>{btn('up', '↑', 'Subir', i == 0)}"
                         f"{btn('down', '↓', 'Bajar', i == len(s.accounts) - 1)}</td>")
 
+            h = read_health(s)
+            now = datetime.now(timezone.utc)
+
+            def status(a) -> str:
+                st = h.accounts.get(a.id)
+                if st and st.fails:
+                    return f"<span class='badge no' title='{e(st.error[:200])}'>falla ({st.fails})</span>"
+                if st and st.ok:
+                    return f"<small class='note'>{e(ago((now - st.ok).total_seconds()))}</small>"
+                return "<small class='note'>—</small>"
+
             rows = "".join(
                 f"<tr>{arrows(i, a) if len(s.accounts) > 1 else ''}<td>{e(a.id)}</td><td>{e(a.email)}</td><td>"
                 + ("<span class='badge yes'>sí</span>" if vault.get(Vault.app_password_key(a.id))
-                   else "<span class='badge no'>NO</span>") + "</td></tr>"
+                   else "<span class='badge no'>NO</span>") + f"</td><td>{status(a)}</td></tr>"
                 for i, a in enumerate(s.accounts))
             order_th = "<th>Orden</th>" if len(s.accounts) > 1 else ""
             options = "".join(f"<option value='{e(a.id)}'>{e(a.id)} · {e(a.email)}</option>" for a in s.accounts)
@@ -1360,7 +1415,7 @@ def make_handler(app: App):
                    if len(s.accounts) > 1 else "")
                 +
                 "<div class='card'><div class='scroll'><table class='striped'>"
-                f"<thead><tr>{order_th}<th>Id</th><th>Correo</th><th>Contraseña</th></tr></thead>"
+                f"<thead><tr>{order_th}<th>Id</th><th>Correo</th><th>Contraseña</th><th>Clasificada</th></tr></thead>"
                 f"<tbody>{rows}</tbody></table></div></div>"
                 f"<div class='grid two'>{add}{change}</div>"
                 "<p class='note'>Las cuentas nuevas empiezan sin reglas: aprende las suyas con "

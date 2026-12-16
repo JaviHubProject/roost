@@ -69,6 +69,12 @@ class Settings:
     web_session_hours: int = 12
     security_label: str = ""  # vacío = desactivado
     security_extra_keywords: list[str] = field(default_factory=list)
+    idle: bool = True  # el worker espera correo nuevo con IMAP IDLE y lo clasifica al llegar
+    keep_days: int = 365  # días que se guardan en data/roost.db los correos clasificados y el historial
+    alerts_errors_after: int = 3  # avisar por ntfy si una cuenta falla tantas veces seguidas (0 = no)
+    backup_enabled: bool = True  # copia diaria en data/backups (sin la clave de cifrado)
+    backup_keep: int = 7
+    backup_time: str = "03:30"
 
     @property
     def config_dir(self) -> Path:
@@ -130,6 +136,7 @@ def parse_settings(raw: dict, base: Path) -> Settings:
     ntfy = raw.get("ntfy", {})
     web = raw.get("web", {})
     security = raw.get("security", {})
+    backup = raw.get("backup", {})
 
     accounts = []
     seen = set()
@@ -175,6 +182,12 @@ def parse_settings(raw: dict, base: Path) -> Settings:
         web_session_hours=_get(web, "session_hours", int, 12),
         security_label=_get(security, "label", str, ""),
         security_extra_keywords=list(_get(security, "extra_keywords", list, [])),
+        idle=_get(gen, "idle", bool, True),
+        keep_days=_get(gen, "keep_days", int, 365),
+        alerts_errors_after=_get(alerts, "errors_after", int, 3),
+        backup_enabled=_get(backup, "enabled", bool, True),
+        backup_keep=_get(backup, "keep", int, 7),
+        backup_time=_get(backup, "time", str, "03:30"),
     )
 
     if s.security_label:
@@ -193,6 +206,12 @@ def parse_settings(raw: dict, base: Path) -> Settings:
         raise ConfigError(f"Zona horaria no válida: {s.timezone}") from e
     if not TIME_HHMM.match(s.digest_time):
         raise ConfigError("digest.time debe tener formato HH:MM")
+    if not TIME_HHMM.match(s.backup_time):
+        raise ConfigError("backup.time debe tener formato HH:MM")
+    if s.alerts_errors_after < 0:
+        raise ConfigError("alerts.errors_after debe ser >= 0 (0 = sin aviso)")
+    if s.keep_days < 31:
+        raise ConfigError("general.keep_days debe ser >= 31 (el historial se puede deshacer durante 30 días)")
     if not s.ntfy_server.startswith(("https://", "http://")):
         raise ConfigError("ntfy.server debe empezar por https:// o http://")
     for n in s.web_allowed_networks:
@@ -202,7 +221,7 @@ def parse_settings(raw: dict, base: Path) -> Settings:
             raise ConfigError(f"Red no válida en web.allowed_networks: {n}") from e
     for name in ("classify_every_minutes", "lookback_days", "max_per_run",
                  "learn_min_messages", "learn_max_per_label", "alerts_every_minutes",
-                 "web_session_hours"):
+                 "web_session_hours", "backup_keep"):
         if getattr(s, name) < 1:
             raise ConfigError(f"{name} debe ser >= 1")
     return s
