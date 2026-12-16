@@ -5,6 +5,16 @@ Formato basado en [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/). V
 ## [Sin publicar]
 
 ### Añadido
+- **Historial y deshacer** (*Herramientas* → *Historial*): cada acción en masa, correo clasificado a mano en *Por revisar*, cambio de etiqueta de una lista y regla aplicada a correos anteriores queda en `data/roost.db` (cuándo, cuenta, qué y a qué correos por su `X-GM-MSGID`; nunca asuntos, y del filtro no se guarda el texto del asunto ni de la búsqueda extra). Durante 30 días se puede **deshacer**: sacar de la Papelera devolviendo sus etiquetas y la bandeja de entrada, volver a poner en Recibidos lo archivado, volver a marcar como no leído lo que no estaba leído, o devolver la etiqueta quitada y quitar la puesta. Se hace en segundo plano; lo que Gmail ya no tiene se salta. La regla que se creara no se borra.
+- *Tareas recientes* en el historial: cómo terminó cada cambio en segundo plano. El estado se guarda en `data/roost.db`, así que tras reiniciar el panel se sigue sabiendo, y las que se cortaron quedan como interrumpidas (no se repiten solas).
+- Las reglas aplicadas a correos anteriores se guardan en `data/roost.db`: las que un reinicio deja pendientes o a medias se retoman al arrancar el panel, y *Reglas* sigue enseñando las terminadas.
+- **Salud del worker**: en cada vuelta deja su latido y el estado de cada cuenta en `data/roost.db`. `roost health` lo comprueba y es el *healthcheck* del contenedor `worker` (unhealthy tras 15 minutos sin señales). *Resumen* avisa si el worker no da señales o si una cuenta no se puede clasificar (con el error y desde cuándo), y *Cuentas* enseña cuándo se clasificó cada una.
+- Aviso por ntfy cuando una cuenta falla `alerts.errors_after` veces seguidas (3 por defecto; 0 = nunca) y otro cuando vuelve a funcionar. Basta con tener el tema de ntfy, sin activar las alertas.
+- **Correo nuevo al momento con IMAP IDLE** (`general.idle`, activado por defecto): un hilo por cuenta espera en la bandeja de entrada y, cuando llega algo, el worker clasifica esa cuenta (como mucho una vez cada 15 s). La clasificación cada `classify_every_minutes` sigue de respaldo. Necesita Python 3.14 o posterior, como la imagen Docker; con uno anterior se queda en la clasificación periódica.
+- **Copias de seguridad**: `roost backup` deja en `data/backups/` un `.tar.gz` con `config/` y una copia coherente de `data/roost.db`, **sin** la clave de cifrado salvo con `--with-key`; `--keep N` borra las antiguas. El worker hace una al día (`[backup]`: `enabled`, `keep = 7`, `time = "03:30"`).
+- **Limpieza diaria** de `data/roost.db`: correos clasificados y cambios del historial de más de `general.keep_days` (365), los correos de cada cambio pasados los 30 días en que se puede deshacer, alertas enviadas de más de 30 días y tareas terminadas de más de 30 días.
+- **Reglas sugeridas**: si has llevado a mano al menos dos correos de un remitente a la misma etiqueta (y nunca a otra) y no tiene regla manual, *Por revisar* y *Reglas* proponen crearla, con la opción de aplicarla también a sus correos anteriores.
+- `scripts/actualizar.sh` vuelve solo a la versión anterior si la nueva no llega a *healthy*: `git reset` al commit de antes, reconstruye y espera otra vez. `VOLVER_ATRAS=0` lo desactiva.
 - Sección **Herramientas** en el panel:
   - *Acciones en masa*: mandar a la Papelera, archivar, marcar como leídos, poner una etiqueta o quitar la del filtro, en una cuenta o en todas. Filtros combinables: etiqueta, remitente o dominio, desde/hasta, antigüedad, asunto, leídos/sin leer, con adjuntos, tamaño mínimo, categoría de Gmail, en la bandeja de entrada o sin etiqueta tuya, y búsqueda extra de Gmail. Primero una vista previa (cuántos y los más recientes, sin cambiar nada); para aplicar, confirmación y contraseña del panel. Se hace en segundo plano, una tarea por cuenta. Los destacados no se tocan nunca, nada se borra para siempre y, si aparecen bastantes más correos que en la vista previa, se para.
   - *Remitentes*: quién te manda más correo en 30 días, 3 meses o 1 año (correos, sin leer y espacio).
@@ -15,6 +25,9 @@ Formato basado en [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/). V
 - *Estadísticas*: orden «Más reciente», con la etiqueta que recibió el último correo arriba y la fecha de ese correo al lado.
 
 ### Cambiado
+- Los correos clasificados a mano desde el panel se guardan en `data/roost.db` con `rule_source = 'panel'` (antes `manual`, igual que los de una regla manual), para poder sugerir reglas.
+- `roost/web/server.py` se queda con el App, el acceso y las rutas; el HTML de cada sección pasa a `ui.py`, `resumen.py`, `correos.py`, `reglas.py` y `cuentas.py`. Mismo HTML y mismas rutas.
+- El worker solo escribe en el log las vueltas en que clasifica algo (con IDLE hay muchas más).
 - *Estadísticas* pasa a llamarse *Resumen*.
 - Menú superior: *Salir* va aparte, a la derecha; en el móvil queda a la altura del logo y las secciones en la fila de debajo.
 - *Estadísticas* sale por partes: la página llega al momento con lo que ya estaba en caché y lo de Roost, y cada cuenta que falta sale como tarjeta con el logo de Roost dentro; se piden todas a la vez (`/api/cuenta`) y cada una aparece en cuanto llega, con su cifra y el «Total» al día. Antes la página entera esperaba a la cuenta más lenta.

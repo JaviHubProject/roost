@@ -7,7 +7,10 @@ Clasificador de correo de Gmail **autoalojado**. Cada persona lo instala en su p
 - **Reglas manuales** por dirección, dominio o expresión regular, que mandan sobre las aprendidas.
 - **Modo simulación** por defecto: no toca Gmail hasta que lo activas.
 - **Panel web local** con contraseña, accesible solo desde la red local o Tailscale: estadísticas por etiqueta y periodo leídas en vivo de Gmail (caché de 5 minutos en memoria), y lista de asuntos por etiqueta, leída en vivo y sin guardarse.
-- **Alertas y resumen diario** por [ntfy](https://ntfy.sh), configurables en cada instalación.
+- **Al momento**: con IMAP IDLE, el correo nuevo se clasifica en cuanto llega; la pasada periódica sigue de respaldo.
+- **Alertas y resumen diario** por [ntfy](https://ntfy.sh), configurables en cada instalación, y aviso si una cuenta deja de poder clasificarse.
+- **Historial con deshacer**: lo que cambias desde el panel queda apuntado y se puede deshacer durante 30 días.
+- **Se vigila solo**: el panel avisa si el worker no da señales, hay *healthcheck* en los dos contenedores y una copia de seguridad diaria (sin la clave de cifrado).
 - **Secretos cifrados** en disco con una clave que se genera en tu instalación.
 - **Una sola dependencia directa** en ejecución (`cryptography`), fijada con hash. El resto es la biblioteca estándar de Python, para que el código sea fácil de auditar.
 
@@ -35,6 +38,8 @@ worker ── reglas (config/rules/*.toml) ──► añade la etiqueta en Gmail
 web ── panel con contraseña ── recuentos y asuntos leídos en vivo de Gmail + actividad de Roost (data/roost.db)
 ```
 
+El worker clasifica cada `classify_every_minutes` y, con IMAP IDLE, también en cuanto llega un correo.
+
 Lo que hace Roost en Gmail por su cuenta se limita a esto: lee cabeceras sin marcar como leído, crea etiquetas y las añade a los correos de la bandeja de entrada que aún no tienen ninguna etiqueta tuya. No borra, no archiva y no envía nada.
 
 Solo cuando tú lo pides en la sección **Herramientas** del panel, y tras ver una vista previa, confirmarlo y volver a escribir la contraseña del panel, cambia correos en masa: los manda a la Papelera (Gmail los guarda 30 días), los archiva, los marca como leídos o les pone o quita una etiqueta. Los destacados no se tocan nunca y nada se borra para siempre.
@@ -45,6 +50,9 @@ Solo cuando tú lo pides en la sección **Herramientas** del panel, y tras ver u
 - **Remitentes**: quién te manda más correo (cuántos, cuántos sin leer y cuánto ocupan), con acceso directo a sus acciones en masa.
 - **Pesados**: los correos que más ocupan, para liberar espacio.
 - **Bajas**: boletines con enlace para darte de baja (cabecera `List-Unsubscribe`). Roost no lo pulsa: te lo enseña y lo abres tú.
+- **Historial**: cada cambio hecho desde el panel (acciones en masa, *Por revisar*, cambios de etiqueta y reglas aplicadas a correos anteriores), con **Deshacer** durante 30 días: saca de la Papelera devolviendo las etiquetas, vuelve a poner en Recibidos, a marcar como no leído o a dejar la etiqueta de antes.
+
+En *Por revisar* y en *Reglas*, Roost **sugiere reglas** para los remitentes que ya has llevado a mano varias veces a la misma etiqueta.
 
 ## Órdenes
 
@@ -63,6 +71,8 @@ Con Docker: `docker compose run --rm web <orden>`. Sin Docker: `roost <orden>`.
 | `panel-password` | Fija la contraseña del panel y cierra las sesiones abiertas |
 | `secret set ntfy.topic` / `ntfy.token` | Secretos de ntfy |
 | `alerts` / `digest [--dry-run]` | Ejecuta las alertas o el resumen una vez |
+| `backup [--with-key] [--keep N]` | Copia de `config/` y `data/roost.db` en `data/backups` (sin la clave de cifrado salvo `--with-key`) |
+| `health [--max-age S]` | Sale con 0 si el worker ha dado señales en los últimos 15 minutos (lo usa el *healthcheck*) |
 | `serve` / `worker` | Panel web y tareas programadas (los usa docker compose) |
 
 ## Desarrollo

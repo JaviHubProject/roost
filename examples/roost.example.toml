@@ -8,6 +8,8 @@ fallback_label = "Por revisar" # etiqueta para lo que no encaja en ninguna regla
 classify_every_minutes = 10
 lookback_days = 1             # cuántos días atrás revisa la bandeja de entrada
 max_per_run = 300
+idle = true                   # clasificar el correo en cuanto llega (IMAP IDLE); la periódica sigue de respaldo
+keep_days = 365               # días que se guardan los correos clasificados y el historial en data/roost.db
 
 # Las cuentas se añaden con `roost account add <id> <email>`, que escribe al final
 # de este fichero una sección [[account]] por cuenta. El id es un nombre corto tuyo:
@@ -33,10 +35,18 @@ enabled = false
 labels = []                   # avisar de correo nuevo con estas etiquetas, p. ej. ["Importante"]
 starred_replies = false       # avisar cuando respondan a un hilo que tienes destacado
 every_minutes = 5
+errors_after = 3              # avisar por ntfy si una cuenta falla tantas veces seguidas (0 = no avisar)
 
 [digest]
 enabled = false
 time = "08:00"                # hora local (general.timezone)
+
+[backup]
+# Copia diaria de config/ y data/roost.db en data/backups (sin la clave de cifrado config/secret.key:
+# guárdala aparte). A mano: `roost backup`.
+enabled = true
+keep = 7                      # copias que se guardan
+time = "03:30"                # hora local (general.timezone)
 
 [ntfy]
 server = "https://ntfy.sh"    # o tu propio servidor ntfy

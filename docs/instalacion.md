@@ -130,6 +130,10 @@ Todo está en `config/roost.toml` y comentado en `examples/roost.example.toml`. 
 | `general.fallback_label` | Etiqueta que reciben en modo apply los correos sin regla (vacío = no tocar) |
 | `general.lookback_days` | Días hacia atrás que revisa el worker en cada vuelta |
 | `general.timezone` | Para el resumen diario y el panel |
+| `general.idle` | Clasificar el correo en cuanto llega (IMAP IDLE), además de cada `classify_every_minutes` |
+| `general.keep_days` | Días que se guardan los correos clasificados y el historial (365) |
+| `alerts.errors_after` | Avisar por ntfy si una cuenta falla tantas veces seguidas (3; 0 = no) |
+| `backup.enabled`, `backup.keep`, `backup.time` | Copia diaria en `data/backups` |
 | `alerts.labels` | Avisar de correo nuevo con estas etiquetas |
 | `alerts.starred_replies` | Avisar si responden a un hilo que tienes destacado |
 | `digest.time` | Hora del resumen diario |
@@ -187,11 +191,20 @@ services:
 
 ## Copias de seguridad
 
-Guarda `config/` y, si quieres el histórico de lo que ha clasificado Roost, `data/`. **No guardes `config/secret.key` junto a `config/secrets.enc`** en el mismo sitio: quien tenga los dos puede descifrar tus contraseñas. Ver [seguridad.md](seguridad.md).
+El worker hace una copia al día en `data/backups/` (a las 03:30 de `general.timezone`; guarda las 7 últimas; se cambia en `[backup]`). A mano:
+
+```bash
+docker compose run --rm web backup            # data/backups/roost-AAAAMMDD-HHMMSS.tar.gz
+docker compose run --rm web backup --keep 7   # y borra las más antiguas
+```
+
+Cada copia lleva `config/` (configuración, reglas y `secrets.enc`) y una copia coherente de `data/roost.db`, pero **no** `config/secret.key`: quien tenga los dos puede descifrar tus contraseñas. Guarda la clave aparte, por ejemplo en tu gestor de contraseñas (es una línea de texto). Con `--with-key` va dentro, y entonces la copia es tan delicada como la carpeta `config/`. Ver [seguridad.md](seguridad.md).
+
+`data/backups/` está en el mismo equipo: cópialo también a otro sitio de vez en cuando.
 
 Para **restaurar**:
 
-1. Clona el repositorio y copia `config/` (y `data/` si la guardaste) en su carpeta, antes de ejecutar el instalador.
+1. Clona el repositorio y descomprime la copia en su carpeta (`tar xzf roost-….tar.gz`), antes de ejecutar el instalador. Deja `config/` y `data/roost.db` en su sitio.
 2. Copia `secret.key` a `config/secret.key`, con permisos `600`.
 3. Ejecuta `./install.sh`: detecta la configuración existente y no la sobrescribe.
 
@@ -205,7 +218,9 @@ docker compose build
 docker compose up -d
 ```
 
-O todo de una vez con `scripts/actualizar.sh` (desde la carpeta de Roost, por defecto `~/roost`; otra con `ROOST_DIR=...`). Se niega a seguir si hay cambios sin commit o si `git pull` no es un avance rápido. Después reconstruye, arranca y espera hasta 90 s (`ESPERA=...`) a que el panel esté *healthy*. Si algo falla, enseña el error y los últimos registros del panel y sale con un código distinto de cero.
+O todo de una vez con `scripts/actualizar.sh` (desde la carpeta de Roost, por defecto `~/roost`; otra con `ROOST_DIR=...`). Se niega a seguir si hay cambios sin commit o si `git pull` no es un avance rápido. Después reconstruye, arranca y espera hasta 90 s (`ESPERA=...`) a que el panel esté *healthy*. Si algo falla, enseña el error y los últimos registros del panel y sale con un código distinto de cero. Si la versión nueva no arranca, **vuelve sola a la anterior** (`git reset` al commit de antes, reconstruye y espera otra vez) para que el panel no se quede caído; el siguiente `actualizar.sh` lo vuelve a intentar. `VOLVER_ATRAS=0` lo desactiva.
+
+El contenedor `worker` también tiene *healthcheck*: `docker compose ps` lo marca *unhealthy* si lleva 15 minutos sin dar señales, y el panel lo avisa en *Resumen*.
 
 La imagen base y las dependencias están fijadas por digest y por hash. Las actualizaciones llegan como cambios del repositorio, revisados, y no cada vez que reconstruyes. Mira `CHANGELOG.md` antes de actualizar.
 

@@ -32,7 +32,8 @@ Si instalas Roost en el equipo de otra persona, esa persona tiene acceso potenci
 | `config/secrets.enc` | Contraseñas de aplicación, tema y token de ntfy, hash de la contraseña del panel y secreto de sesión | Cifrado con Fernet (AES-128-CBC + HMAC-SHA256) |
 | `config/secrets.lock` | Vacío. Sirve para que panel, worker y CLI no escriban `secrets.enc` a la vez | Permisos `600` |
 | `config/roost.toml`, `config/rules/` | Direcciones de tus cuentas, reglas, remitentes aprendidos y etiquetas | Permisos `600`/`700`, sin cifrar |
-| `data/roost.db` | Por cada correo clasificado: id de Gmail, cuenta, fecha, **remitente** y etiqueta | Permisos `600`, sin cifrar |
+| `data/roost.db` | Por cada correo clasificado: id de Gmail, cuenta, fecha, **remitente** y etiqueta. El historial de cambios hechos desde el panel (qué, cuándo, cuenta, el filtro en palabras sin el texto del asunto ni de la búsqueda extra, los ids de Gmail de los correos y, al mandarlos a la Papelera, sus etiquetas), el estado de las tareas en segundo plano y las señales del worker (incluido el último error de cada cuenta). Lo de más de `general.keep_days` (365) se borra solo | Permisos `600`, sin cifrar |
+| `data/backups/` | Copias diarias de `config/` y `data/roost.db`, **sin** `secret.key` (salvo `roost backup --with-key`) | Carpeta `700`, ficheros `600` |
 
 Roost **no guarda** asuntos ni cuerpos de correo. Nunca descarga el cuerpo. Los asuntos solo se piden a Gmail cuando abres la lista de una etiqueta en el panel; se muestran y se descartan.
 
@@ -63,6 +64,8 @@ Roost usa IMAP con contraseñas de aplicación:
   - `CREATE` de etiquetas que no existan;
   - `STORE +X-GM-LABELS` para añadir una etiqueta;
   - solo desde **Herramientas** y a petición tuya: `UID MOVE` a la Papelera, `STORE +FLAGS (\Seen)` para marcar como leído y `\Deleted` + `UID EXPUNGE` de esos UID en la bandeja de entrada (archivar) o en una etiqueta (quitarla). Antes de archivar o quitar etiquetas comprueba que *Todos* está visible por IMAP, para que Gmail no lo trate como un borrado.
+  - al **deshacer** desde el historial, lo contrario: `UID MOVE` de la Papelera a Recibidos o a su etiqueta, `STORE ±X-GM-LABELS` (también `\Inbox`) y `STORE -FLAGS (\Seen)`, solo en los correos que apuntó ese cambio.
+  - `IDLE` en la bandeja de entrada, en solo lectura, para enterarse de que ha llegado correo (`general.idle`).
 
   No hay código que borre para siempre ni que envíe. Puedes comprobarlo en `roost/imap.py`, el único módulo que habla con Gmail.
 - La conexión usa TLS con verificación de certificado (`ssl.create_default_context()`).
