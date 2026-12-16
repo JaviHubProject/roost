@@ -27,6 +27,7 @@ from roost.backfill import Backfill, BackfillQueue, valid_sender
 from roost.review import MAX_MOVE, ReviewError, add_sender_rule, move, reclassify, target_labels
 from roost.vault import Vault, verify_password
 from roost.web import live, stats
+from roost.web.tareas import TareaError, Tareas
 from roost.web.auth import Sessions, Throttle, ip_allowed
 
 log = logging.getLogger("roost.web")
@@ -225,6 +226,63 @@ def filter_bar(groups) -> str:
     return f"<div class='filterbar n{len(groups)}' role='group' aria-label='Filtros'>{menus}</div>"
 
 
+def stats_href(period: str, account: str, order: str, /, **kw) -> str:
+    """Enlace a Estadísticas con esos filtros; `kw` cambia alguno (period=, account=, orden=).
+    Los de por defecto no ensucian la URL."""
+    p = {**{"period": period, "account": account, "orden": order}, **kw}
+    if p["orden"] == ORDERS[0][0]:
+        p["orden"] = ""
+    return "/?" + urlencode({k: v for k, v in p.items() if v})
+
+
+def _when(dt: datetime, s: Settings) -> str:
+    return dt.astimezone(s.tz).strftime("%d/%m/%Y %H:%M:%S")
+
+
+def account_tile(c: live.LiveCounts, href: str) -> str:
+    """Casilla con el total de una cuenta. data-total (si lo hay) lo suma app.js al «Total» al llegar
+    las cuentas que faltaban; data-pendiente, que esa aún no ha llegado."""
+    if c.pending:
+        value, data = "…", " data-pendiente='1'"
+    else:
+        value = "—" if c.total is None else str(c.total)
+        data = "" if c.total is None or c.error else f" data-total='{c.total}'"
+    return (f"<a class='tile' href='{e(href)}' title='Ver solo {e(c.account)}' data-cuenta='{e(c.account)}'{data}>"
+            f"<span>{e(c.account)}</span><b>{value}</b></a>")
+
+
+def account_datos(c: live.LiveCounts) -> dict:
+    return {"cuenta": c.account, "total": c.total, "leido": c.fetched_at.isoformat(timespec="seconds"),
+            "etiquetas": [{"etiqueta": lab, "correos": n} for lab, n in c.by_label],
+            "error": c.error or None, "tiempo_agotado": c.timed_out, "pendiente": c.pending}
+
+
+def result_text(r: dict) -> str:
+    """Texto del resultado de clasificar (hecho, regla) o mover (movidos, a, reglas). Sin el aviso
+    de los correos anteriores: ver past_text."""
+    if done := r.get("hecho", ""):
+        rule = {"nueva": f" Regla creada: los próximos correos de ese remitente irán a «{done}».",
+                "ya": " Ya había una regla manual para ese remitente; no se ha cambiado."}.get(r.get("regla", ""), "")
+        return f"Correo clasificado en «{done}».{rule}"
+    if str(r.get("movidos", "")).isdigit() and (to := r.get("a", "")):
+        n, rules = int(r["movidos"]), str(r.get("reglas", ""))
+        text = f"{n} correo{'s' if n != 1 else ''} movido{'s' if n != 1 else ''} a «{to}»."
+        if rules.isdigit():
+            text += (f" Reglas nuevas: {rules}; los próximos de esos remitentes irán a «{to}»." if int(rules)
+                     else " Esos remitentes ya tenían regla manual; no se ha cambiado.")
+        return text
+    return ""
+
+
+def past_text(past) -> str:
+    """Comienzo del aviso de que la regla se aplica a los correos anteriores ("" si no hay)."""
+    past = str(past)
+    if not past.isdigit() or not int(past):
+        return ""
+    who = "ese remitente" if past == "1" else f"esos {past} remitentes"
+    return f"Aplicando la regla a los correos anteriores de {who} en segundo plano."
+
+
 def gmail_link(email: str, msgid: str) -> str:
     """Enlace para abrir un correo en Gmail: ?authuser=<cuenta> elige la cuenta y #all/<X-GM-MSGID en
     hexadecimal> abre ese correo. No se usa /mail/u/<cuenta>/: si esa cuenta no tiene la sesión
@@ -321,6 +379,8 @@ class App:
         self.prefetch = prefetch  # precargar el resto de periodos al abrir Estadísticas
         # Reglas aplicadas a correos anteriores, en segundo plano; al terminar, las cifras cambian.
         self.backfill = BackfillQueue(on_done=lambda job: self.live.forget(job.account))
+        # Clasificar y mover desde el panel con JavaScript: la página no espera a Gmail (ver tareas.py).
+        self.tareas = Tareas()
 
     def queue_backfill(self, vault, acc: Account, senders, label: str, remove: str) -> int:
         """Encola aplicar la regla `label` a los correos anteriores de cada remitente. Devuelve cuántos."""
@@ -356,13 +416,16 @@ def make_handler(app: App):
             if self.command != "HEAD":
                 self.wfile.write(data)
 
-        def loading(self, title: str, csrf: str, api: str, active: str = "/", before: str = "") -> None:
+        def loading(self, title: str, csrf: str, api: str, active: str = "/", before: str = "",
+                    parts: bool = False) -> None:
             """Página que espera a Gmail: sale al momento con la cabecera, el menú y la animación.
             /app.js pide los datos a `api` (JSON) y los pone en <main>; si Gmail tarda más de
             `app.deadline`, el servidor responde con el aviso de Reintentar y, si ni eso llega a
-            tiempo, app.js lo pone por su cuenta."""
+            tiempo, app.js lo pone por su cuenta. `parts`: app.js pide los datos con partes=1 (cada
+            cuenta llega por separado, ver stats_page)."""
             wait_s = f"{app.deadline + 5:g}"
-            body = (f"{before}{LOADER}<main id='contenido' data-api='{e(api)}' data-timeout='{wait_s}'></main>"
+            extra = " data-partes='1'" if parts else ""
+            body = (f"{before}{LOADER}<main id='contenido' data-api='{e(api)}' data-timeout='{wait_s}'{extra}></main>"
                     f"{NOSCRIPT}")
             self.send(200, page(title, body, csrf, active))
 
@@ -371,11 +434,27 @@ def make_handler(app: App):
             datos}. Los errores de Gmail van dentro (con su aviso de Reintentar); un fallo
             inesperado responde 500 y app.js enseña el aviso."""
             try:
-                html_, datos = render()
+                html_, datos, *extra = render()
             except Exception:
                 log.exception("Error al preparar %s", urlparse(self.path).path)
                 return self.json(500, {"error": "Error inesperado. Revisa los registros del panel."})
-            self.json(200, {"html": html_, "datos": datos})
+            self.json(200, {"html": html_, "datos": datos, **(extra[0] if extra else {})})
+
+        def wants_json(self) -> bool:
+            """La petición viene de app.js (fetch) y espera JSON en vez de una redirección."""
+            return "application/json" in self.headers.get("Accept", "")
+
+        def queue(self, acc: Account, work, failed: str):
+            """Responde al momento (202) con el id de la tarea; `work()` se hace en segundo plano y
+            devuelve el resultado (como en la redirección); app.js pregunta por él en /api/tarea."""
+            def run() -> str:
+                try:
+                    r = work()
+                except ReviewError as ex:
+                    raise TareaError(str(ex)) from ex
+                return " ".join(x for x in (result_text(r), past_text(r.get("pasados", ""))) if x)
+            task = app.tareas.add(acc.id, run, failed)
+            return self.json(202, {"tarea": task.id, "estado": task.state})
 
         def json(self, code: int, obj) -> None:
             self.send(code, json.dumps(obj, ensure_ascii=False), "application/json; charset=utf-8")
@@ -438,13 +517,21 @@ def make_handler(app: App):
             q = parse_qs(url.query)
             csrf = sess.csrf(nonce)
             if url.path == "/":
-                return self.loading("Estadísticas", csrf, "/api/estadisticas?" + url.query)
+                return self.loading("Estadísticas", csrf, "/api/estadisticas?" + url.query, parts=True)
             if url.path == "/api/estadisticas":
-                return self.api(lambda: self.stats_page(s, vault, q))
+                return self.api(lambda: self.stats_page(s, vault, q, parts=q.get("partes") == ["1"]))
+            if url.path == "/api/cuenta":
+                return self.api(lambda: self.account_api(s, vault, q))
             if url.path == "/label":
                 return self.label_page(s, q, csrf, url.query)
             if url.path == "/api/asuntos":
                 return self.api(lambda: self.subjects_api(s, vault, q, csrf))
+            if url.path == "/api/tarea":
+                task = app.tareas.get(q.get("id", [""])[0])
+                if task is None:
+                    return self.json(404, {"estado": "error", "mensaje": "No se sabe cómo terminó (¿se ha reiniciado "
+                                                                         "el panel?). Recarga la página."})
+                return self.json(200, {"estado": task.state, "mensaje": task.message})
             if url.path == "/rules":
                 return self.send(200, self.rules_page(s, csrf))
             if url.path == "/accounts":
@@ -484,9 +571,11 @@ def make_handler(app: App):
                 return self.accounts_post(s, vault, f, sess.csrf(nonce))
             if path == "/review":
                 if not nonce:
-                    return self.redirect("/login")
+                    return self.json(401, {"error": "La sesión ha caducado.", "redirect": "/login"}) \
+                        if self.wants_json() else self.redirect("/login")
                 if not sess.check_csrf(nonce, f.get("csrf")):
-                    return self.send(403, "CSRF", "text/plain; charset=utf-8")
+                    return self.json(403, {"error": "La página ha caducado. Recárgala."}) \
+                        if self.wants_json() else self.send(403, "CSRF", "text/plain; charset=utf-8")
                 return self.review_post(s, vault, f)
             if path == "/accounts/order":
                 # Solo el orden en que el panel enseña las cuentas: no toca credenciales, así que basta el CSRF.
@@ -498,14 +587,17 @@ def make_handler(app: App):
                 return self.redirect("/accounts")
             if path == "/move":
                 if not nonce:
-                    return self.redirect("/login")
+                    return self.json(401, {"error": "La sesión ha caducado.", "redirect": "/login"}) \
+                        if self.wants_json() else self.redirect("/login")
                 if not sess.check_csrf(nonce, f.get("csrf")):
-                    return self.send(403, "CSRF", "text/plain; charset=utf-8")
+                    return self.json(403, {"error": "La página ha caducado. Recárgala."}) \
+                        if self.wants_json() else self.send(403, "CSRF", "text/plain; charset=utf-8")
                 return self.move_post(s, vault, f, self.form_all.get("m", []))
             self.send(404, "No encontrado", "text/plain; charset=utf-8")
 
         def move_post(self, s: Settings, vault, f: dict, picked: list[str]):
-            """Cambia de etiqueta los correos marcados en la lista de una etiqueta y vuelve a ella."""
+            """Cambia de etiqueta los correos marcados en la lista de una etiqueta y vuelve a ella.
+            Desde app.js (JSON) no espera: lo hace en segundo plano y responde con la tarea."""
             period = f.get("period", DEFAULT_PERIOD)
             period = period if period in stats.PERIOD_KEYS else DEFAULT_PERIOD
             from_label, label = f.get("from", ""), f.get("label", "")
@@ -513,29 +605,39 @@ def make_handler(app: App):
             try:
                 acc = s.account(f.get("account", ""))
             except Exception:
-                return self.redirect("/")
+                return self.json(400, {"error": "Cuenta no válida."}) if self.wants_json() else self.redirect("/")
             items = [tuple(v.split(":", 1)) for v in picked if ":" in v]
-            db = dbm.connect(s.db_path)
+
+            def work() -> dict:
+                db = dbm.connect(s.db_path)
+                try:
+                    msgs = move(s, acc, app.opener_factory(vault), db, items, from_label, label)
+                    r = {"movidos": len(msgs), "a": label}
+                    if f.get("regla") == "1":
+                        r["reglas"] = sum(add_sender_rule(s, acc.id, m.sender, label)
+                                          for m in {m.sender: m for m in msgs if m.sender}.values())
+                        if f.get("pasados") == "1":
+                            r["pasados"] = app.queue_backfill(vault, acc, (m.sender for m in msgs), label, from_label)
+                    app.live.forget(acc.id)
+                    return r
+                finally:
+                    db.close()
+
+            failed = "No se pudo cambiar la etiqueta en Gmail. Inténtalo de nuevo."
+            if self.wants_json():
+                return self.queue(acc, work, failed)
             try:
-                msgs = move(s, acc, app.opener_factory(vault), db, items, from_label, label)
-                back["movidos"], back["a"] = len(msgs), label
-                if f.get("regla") == "1":
-                    back["reglas"] = sum(add_sender_rule(s, acc.id, m.sender, label)
-                                         for m in {m.sender: m for m in msgs if m.sender}.values())
-                    if f.get("pasados") == "1":
-                        back["pasados"] = app.queue_backfill(vault, acc, (m.sender for m in msgs), label, from_label)
-                app.live.forget(acc.id)
+                back.update(work())
             except ReviewError as ex:
                 back["aviso"] = str(ex)
             except Exception as ex:
                 log.error("Mover correos en %s: %s", acc.id, ex)
-                back["aviso"] = "No se pudo cambiar la etiqueta en Gmail. Inténtalo de nuevo."
-            finally:
-                db.close()
+                back["aviso"] = failed
             return self.redirect("/label?" + urlencode(back))
 
         def review_post(self, s: Settings, vault, f: dict):
-            """Clasifica a mano un correo de «Por revisar» y vuelve a la lista con el resultado."""
+            """Clasifica a mano un correo de «Por revisar» y vuelve a la lista con el resultado.
+            Desde app.js (JSON) no espera: lo hace en segundo plano y responde con la tarea."""
             period = f.get("period", DEFAULT_PERIOD)
             period = period if period in stats.PERIOD_KEYS else DEFAULT_PERIOD
             label = f.get("label", "")
@@ -543,23 +645,32 @@ def make_handler(app: App):
             try:
                 acc = s.account(f.get("account", ""))
             except Exception:
-                return self.redirect("/")
-            db = dbm.connect(s.db_path)
+                return self.json(400, {"error": "Cuenta no válida."}) if self.wants_json() else self.redirect("/")
+
+            def work() -> dict:
+                db = dbm.connect(s.db_path)
+                try:
+                    m = reclassify(s, acc, app.opener_factory(vault), db, f.get("uid", ""), f.get("msgid", ""), label)
+                    r = {"hecho": label}
+                    if f.get("regla") == "1":
+                        r["regla"] = "nueva" if add_sender_rule(s, acc.id, m.sender, label) else "ya"
+                        if f.get("pasados") == "1":
+                            r["pasados"] = app.queue_backfill(vault, acc, [m.sender], label, s.fallback_label)
+                    app.live.forget(acc.id)  # las cifras de esa cuenta han cambiado
+                    return r
+                finally:
+                    db.close()
+
+            failed = "No se pudo clasificar en Gmail. Inténtalo de nuevo."
+            if self.wants_json():
+                return self.queue(acc, work, failed)
             try:
-                m = reclassify(s, acc, app.opener_factory(vault), db, f.get("uid", ""), f.get("msgid", ""), label)
-                back["hecho"] = label
-                if f.get("regla") == "1":
-                    back["regla"] = "nueva" if add_sender_rule(s, acc.id, m.sender, label) else "ya"
-                    if f.get("pasados") == "1":
-                        back["pasados"] = app.queue_backfill(vault, acc, [m.sender], label, s.fallback_label)
-                app.live.forget(acc.id)  # las cifras de esa cuenta han cambiado
+                back.update(work())
             except ReviewError as ex:
                 back["aviso"] = str(ex)
             except Exception as ex:
                 log.error("Clasificar a mano en %s: %s", acc.id, ex)
-                back["aviso"] = "No se pudo clasificar en Gmail. Inténtalo de nuevo."
-            finally:
-                db.close()
+                back["aviso"] = failed
             return self.redirect("/label?" + urlencode(back))
 
         def accounts_post(self, s: Settings, vault, f: dict, csrf: str):
@@ -616,18 +727,27 @@ def make_handler(app: App):
                         "<input type='password' name='password' autocomplete='current-password' autofocus required>"
                         "<button>Entrar</button></form></div>")
 
-        def stats_page(self, s: Settings, vault, q):
+        def stats_args(self, s: Settings, q):
+            """(periodo, cuenta elegida o "", orden, cuentas que se enseñan) de la consulta."""
             period = q.get("period", [DEFAULT_PERIOD])[0]
             period = period if period in stats.PERIOD_KEYS else DEFAULT_PERIOD
-            accounts = [a.id for a in s.accounts]
             account = q.get("account", [""])[0]
-            account = account if account in accounts else ""
+            account = account if account in [a.id for a in s.accounts] else ""
             shown = [a for a in s.accounts if not account or a.id == account]
             order = q.get("orden", [""])[0]
             order = order if order in dict(ORDERS) else ORDERS[0][0]
+            return period, account, order, shown
+
+        def stats_page(self, s: Settings, vault, q, parts: bool = False):
+            """Estadísticas. Con `parts` no espera a Gmail: las cuentas que no están en caché salen como
+            tarjeta con la animación (y data-api) y app.js las pide de una en una a /api/cuenta, a la
+            vez; cada una aparece en cuanto llega."""
+            period, account, order, shown = self.stats_args(s, q)
+            accounts = [a.id for a in s.accounts]
             opener = app.opener_factory(vault)
             counts = app.live.get(shown, period, stats.period_start(period, s.tz), opener, deadline=app.deadline,
-                                  latest=order == "recientes")  # fechas solo con «Más reciente»: son más consultas
+                                  latest=order == "recientes",  # fechas solo con «Más reciente»: son más consultas
+                                  wait_for=not parts)
             if app.prefetch:  # el resto de periodos de todas las cuentas, para que cambiar de filtro sea inmediato
                 app.live.prefetch(s.accounts, {k: stats.period_start(k, s.tz) for k, _ in stats.PERIODS}, opener)
             db = dbm.connect(s.db_path)
@@ -637,13 +757,7 @@ def make_handler(app: App):
                 db.close()
 
             def link(**kw):
-                p = {"period": period, "account": account, "orden": order, **kw}
-                if p["orden"] == ORDERS[0][0]:
-                    p["orden"] = ""  # el orden por defecto no ensucia la URL
-                return "/?" + urlencode({k: v for k, v in p.items() if v})
-
-            def when(dt):
-                return dt.astimezone(s.tz).strftime("%d/%m/%Y %H:%M:%S")
+                return stats_href(period, account, order, **kw)
 
             pills = "<span class='lbl'>Periodo</span>" + "".join(f"<a class='{'on' if k == period else ''}' href='{e(link(period=k))}'>{e(n)}</a>"
                             for k, n in stats.PERIODS)
@@ -653,13 +767,16 @@ def make_handler(app: App):
             orderp = "<span class='lbl'>Orden</span>" + "".join(
                 f"<a class='{'on' if k == order else ''}' href='{e(link(orden=k))}'>{e(n)}</a>" for k, n in ORDERS)
             ok = [c for c in counts if c.total is not None and not c.error]
+            waiting = any(c.pending for c in counts)
             total = sum(c.total for c in ok) if ok else "—"
-            tiles = f"<div class='tile total' title='Cada correo cuenta una vez aunque tenga varias etiquetas'><span>Total con etiqueta</span><b>{total}</b></div>" + "".join(
-                f"<a class='tile' href='{e(link(account=c.account))}' title='Ver solo {e(c.account)}'>"
-                f"<span>{e(c.account)}</span><b>{'—' if c.total is None else c.total}</b></a>"
-                for c in counts)
-            fetched = (f"<p class='note fetched'>Leído de Gmail el {e(when(min(c.fetched_at for c in counts)))} "
-                       f"({e(s.timezone)}).<br>Se guarda en caché {live.CACHE_SECONDS // 60} minutos.</p>") if counts else ""
+            tiles = (f"<div class='tile total' title='Cada correo cuenta una vez aunque tenga varias etiquetas'>"
+                     f"<span>Total con etiqueta</span><b data-total-general>{'…' if waiting else total}</b></div>"
+                     + "".join(account_tile(c, link(account=c.account)) for c in counts))
+            ready = [c for c in counts if not c.pending]
+            fetched = (f"<p class='note fetched'>"
+                       + (f"Leído de Gmail el {e(_when(min(c.fetched_at for c in ready), s))} ({e(s.timezone)}).<br>"
+                          if ready else "")
+                       + f"Se guarda en caché {live.CACHE_SECONDS // 60} minutos.</p>") if counts else ""
             slow = [c.account for c in counts if c.timed_out]
             failed = [c.account for c in counts if c.error and not c.timed_out]
             retry = ""
@@ -668,23 +785,7 @@ def make_handler(app: App):
                 why += (" " if why else "") + (f"No se pudo leer de Gmail ({', '.join(failed)})." if failed else "")
                 retry = retry_box(why, link(), "La consulta sigue en segundo plano: si termina, al reintentar "
                                   "verás los datos al momento." if slow else "")
-            blocks = []
-            for c in counts:
-                head = f"<h2>{e(c.account)} <small>leído {e(when(c.fetched_at))}</small></h2>"
-                if c.error:
-                    blocks.append(f"<div class='card'>{head}<p class='error'>{e(c.error)}</p></div>")
-                    continue
-                if not c.by_label:
-                    blocks.append(f"<div class='card'>{head}<p>Sin correos etiquetados en este periodo.</p></div>")
-                    continue
-                if order == "carpetas":
-                    inner = label_tree(c.account, c.by_label, period, s.fallback_label)
-                elif order == "recientes":
-                    inner = label_table(c.account, c.by_label, period, s.fallback_label, c.latest,
-                                        lambda iso: datetime.fromisoformat(iso).astimezone(s.tz).strftime("%d/%m %H:%M"))
-                else:
-                    inner = label_table(c.account, c.by_label, period, s.fallback_label)
-                blocks.append(f"<div class='card'>{head}{inner}</div>")
+            blocks = [self.account_card(s, c, period, account, order) for c in counts]
             # Actividad propia de Roost (data/roost.db): lo que ha etiquetado o etiquetaría.
             cols = [a.id for a in shown]
             series = "".join(
@@ -719,14 +820,51 @@ def make_handler(app: App):
                     f"{roost_card}")
             datos = {
                 "periodo": period, "cuenta": account or None, "orden": order, "total": total if ok else None,
-                "cuentas": [{"cuenta": c.account, "total": c.total, "leido": c.fetched_at.isoformat(timespec="seconds"),
-                             "etiquetas": [{"etiqueta": lab, "correos": n} for lab, n in c.by_label],
-                             "error": c.error or None, "tiempo_agotado": c.timed_out} for c in counts],
+                "cuentas": [account_datos(c) for c in counts],
                 "roost": {"total": d["total"], "simulados": d["simulated"],
                           "por_etiqueta": [{"cuenta": a, "etiqueta": lab, "correos": n} for a, lab, n, _ in d["by_label"]],
                           "serie": [{"periodo": k, "por_cuenta": dict(c)} for k, c in d["series"]]},
             }
             return body, datos
+
+        def account_card(self, s: Settings, c: live.LiveCounts, period: str, account: str, order: str) -> str:
+            """Tarjeta de una cuenta en Estadísticas. Si aún se está consultando, la animación de Roost
+            dentro y data-api para que app.js la pida y la sustituya en cuanto llegue."""
+            if c.pending:
+                api = "/api/cuenta?" + urlencode({"account": c.account, "period": period, "orden": order})
+                return (f"<div class='card pendiente' data-cuenta='{e(c.account)}' data-api='{e(api)}' "
+                        f"data-timeout='{app.deadline + 5:g}' aria-busy='true'><h2>{e(c.account)}</h2>"
+                        "<div class='loader mini' role='status'>"
+                        "<img class='roost-anim' src='/loader.png' alt='' width='56' height='56'>"
+                        "<p>Consultando Gmail…</p></div></div>")
+            head = f"<h2>{e(c.account)} <small>leído {e(_when(c.fetched_at, s))}</small></h2>"
+            attrs = f"class='card' data-cuenta='{e(c.account)}'"
+            if c.error:
+                again = (f"<a class='button' href='{e(stats_href(period, account, order))}'>Reintentar</a>"
+                         if c.timed_out else "")
+                return f"<div {attrs}>{head}<p class='error'>{e(c.error)}</p>{again}</div>"
+            if not c.by_label:
+                return f"<div {attrs}>{head}<p>Sin correos etiquetados en este periodo.</p></div>"
+            if order == "carpetas":
+                inner = label_tree(c.account, c.by_label, period, s.fallback_label)
+            elif order == "recientes":
+                inner = label_table(c.account, c.by_label, period, s.fallback_label, c.latest,
+                                    lambda iso: datetime.fromisoformat(iso).astimezone(s.tz).strftime("%d/%m %H:%M"))
+            else:
+                inner = label_table(c.account, c.by_label, period, s.fallback_label)
+            return f"<div {attrs}>{head}{inner}</div>"
+
+        def account_api(self, s: Settings, vault, q):
+            """/api/cuenta: la tarjeta y la casilla de una sola cuenta (las pide app.js una a una)."""
+            period, account, order, _ = self.stats_args(s, q)
+            want = q.get("account", [""])[0]
+            acc = next((a for a in s.accounts if a.id == want), None)
+            if acc is None:
+                return "<div class='card'><p class='error'>Cuenta no válida.</p></div>", {"error": "Cuenta no válida."}, {}
+            [c] = app.live.get([acc], period, stats.period_start(period, s.tz), app.opener_factory(vault),
+                               deadline=app.deadline, latest=order == "recientes")
+            tile = account_tile(c, stats_href(period, account, order, account=c.account))
+            return self.account_card(s, c, period, account, order), account_datos(c), {"tile": tile}
 
         @staticmethod
         def label_args(s: Settings, q):
@@ -746,23 +884,11 @@ def make_handler(app: App):
             back = "<a class='back' href='/?" + e(urlencode({"period": period})) + "'>← Volver</a>"
             if acc is None:
                 return self.send(200, page("Error", back + "<p>Cuenta o etiqueta no válidas.</p>", csrf, "/"))
-            notice = ""
-            if done := q.get("hecho", [""])[0]:
-                rule = {"nueva": f" Regla creada: los próximos correos de ese remitente irán a «{done}».",
-                        "ya": " Ya había una regla manual para ese remitente; no se ha cambiado."}.get(q.get("regla", [""])[0], "")
-                notice = f"<p class='msg ok' role='status'>Correo clasificado en «{e(done)}».{e(rule)}</p>"
-            if (moved := q.get("movidos", [""])[0]).isdigit() and (to := q.get("a", [""])[0]):
-                n, rules = int(moved), q.get("reglas", [""])[0]
-                text = f"{n} correo{'s' if n != 1 else ''} movido{'s' if n != 1 else ''} a «{to}»."
-                if rules.isdigit():
-                    text += (f" Reglas nuevas: {rules}; los próximos de esos remitentes irán a «{to}»." if int(rules)
-                             else " Esos remitentes ya tenían regla manual; no se ha cambiado.")
-                notice = f"<p class='msg ok' role='status'>{e(text)}</p>"
-            if (past := q.get("pasados", [""])[0]).isdigit() and int(past):
-                who = "ese remitente" if past == "1" else f"esos {past} remitentes"
-                notice += (f"<p class='msg ok' role='status'>Aplicando la regla a los correos anteriores de {e(who)} "
-                           f"en segundo plano. Puedes seguir usando el panel; el avance se ve en "
-                           f"<a href='/rules'>Reglas</a>.</p>")
+            first = {k: v[0] for k, v in q.items()}
+            notice = f"<p class='msg ok' role='status'>{e(text)}</p>" if (text := result_text(first)) else ""
+            if past := past_text(first.get("pasados", "")):
+                notice += (f"<p class='msg ok' role='status'>{e(past)} Puedes seguir usando el panel; el avance "
+                           f"se ve en <a href='/rules'>Reglas</a>.</p>")
             if warn := q.get("aviso", [""])[0]:
                 notice += f"<p class='msg error' role='alert'>{e(warn[:300])}</p>"
             self.loading(label, csrf, "/api/asuntos?" + query, before=back + notice)

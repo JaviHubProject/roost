@@ -25,9 +25,9 @@ class Client:
     def __init__(self, port):
         self.port, self.cookie = port, None
 
-    def req(self, method, path, form=None):
+    def req(self, method, path, form=None, headers=None):
         c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
-        headers = {}
+        headers = dict(headers or {})
         body = None
         if form is not None:
             body = urlencode(form)
@@ -511,7 +511,7 @@ def test_app_js_fetches_and_replaces_loader_or_shows_retry(env):
     c, state, _ = env
     r, js = c.req("GET", "/app.js")  # público, como la hoja de estilos
     assert r.status == 200 and r.getheader("Content-Type") == "text/javascript; charset=utf-8"
-    for needed in ("fetch(main.dataset.api", "loader.remove()", "AbortController", "Reintentar", "textContent"):
+    for needed in ("fetch(api", "main.dataset.api", "loader.remove()", "AbortController", "Reintentar", "textContent"):
         assert needed in js
     c.login()
     _, body = c.req("GET", "/?period=7d")
@@ -1444,3 +1444,169 @@ def test_backfill_run_also_drops_label_gmail_did_not_remove():
     job = Backfill("uno", "nuevo@tienda.test", "Compras", "Por revisar")
     run(job, g)
     assert g.messages["2"].labels == ["\\Inbox", "Compras"] and g.dropped == [("g2", "Por revisar")]
+
+
+# ---------- Estadísticas por partes: cada cuenta aparece en cuanto llega ----------
+
+def test_home_asks_for_stats_in_parts(env):
+    c, state, _ = env
+    c.login()
+    _, body = c.req("GET", "/?period=30d")
+    assert "data-api='/api/estadisticas?period=30d'" in body and "data-partes='1'" in body
+    _, js = c.req("GET", "/app.js")
+    for needed in ("partes=1", ".card.pendiente[data-api]", "data-total-general", "replaceWith"):
+        assert needed in js, needed
+
+
+def test_stats_in_parts_do_not_wait_for_gmail_and_each_account_comes_later(env):
+    import time
+    c, state, _ = env
+    state["more_accounts"] = ["dos"]
+    c.login()
+    state["gate"] = gate = threading.Event()  # Gmail "colgado"
+    t0 = time.monotonic()
+    r, data = c.req("GET", "/api/estadisticas?period=30d&partes=1")
+    assert time.monotonic() - t0 < 1 and r.status == 200
+    j = json.loads(data)
+    assert [x["pendiente"] for x in j["datos"]["cuentas"]] == [True, True]
+    html_ = j["html"]
+    _balanced(html_)
+    # una tarjeta por cuenta con la animación de Roost dentro y la ruta para pedirla luego
+    assert html_.count("class='card pendiente'") == 2 and html_.count("class='loader mini'") == 2
+    assert "data-api='/api/cuenta?account=uno&amp;period=30d&amp;orden=carpetas'" in html_
+    assert "<b data-total-general>…</b>" in html_ and html_.count("data-pendiente='1'") == 2
+    assert "Clasificados por Roost" in html_  # lo local sale ya
+    gate.set()
+    r, data = c.req("GET", "/api/cuenta?account=uno&period=30d&orden=carpetas")
+    j = json.loads(data)
+    assert r.status == 200 and j["datos"]["total"] == 1 and not j["datos"]["pendiente"]
+    assert j["html"].startswith("<div class='card' data-cuenta='uno'>") and "Compras" in j["html"]
+    assert "data-total='1'" in j["tile"] and "data-pendiente" not in j["tile"]
+    _wait_until(lambda: not state["app"].live._inflight)
+    # ya en caché: sale directamente, sin tarjeta pendiente
+    _, data = c.req("GET", "/api/estadisticas?period=30d&partes=1&account=uno")
+    j = json.loads(data)
+    assert "pendiente" not in j["html"].split("Clasificados por Roost")[0] and j["datos"]["total"] == 1
+
+
+def test_account_api_rejects_unknown_account_and_reports_timeouts(env):
+    c, state, _ = env
+    c.login()
+    _, data = c.req("GET", "/api/cuenta?account=nadie")
+    assert "Cuenta no válida" in json.loads(data)["html"]
+    state["app"].deadline = 0.2
+    state["gate"] = gate = threading.Event()
+    _, data = c.req("GET", "/api/cuenta?account=uno&period=7d")
+    gate.set()
+    j = json.loads(data)
+    assert j["datos"]["tiempo_agotado"] and "Reintentar" in j["html"] and "data-total" not in j["tile"]
+
+
+# ---------- Clasificar y mover en segundo plano (app.js) ----------
+
+JSON_HEADERS = {"Accept": "application/json"}
+
+
+def _task(c, data, app):
+    j = json.loads(data)
+    assert j["estado"] in ("pendiente", "en curso", "hecho") and j["tarea"]
+    app.tareas.wait(5)
+    r, data = c.req("GET", "/api/tarea?id=" + j["tarea"])
+    return r, json.loads(data)
+
+
+def test_review_from_js_answers_at_once_and_runs_in_background(review):
+    c, state, g = review
+    form = _review_form(c, g, regla="1")
+    state["gate"] = gate = threading.Event()  # Gmail lento: la respuesta no lo espera
+    r, data = c.req("POST", "/review", form, JSON_HEADERS)
+    assert r.status == 202 and "Compras" not in g.messages["7"].labels  # respondió sin esperar a Gmail
+    gate.set()
+    r, t = _task(c, data, state["app"])
+    assert r.status == 200 and t["estado"] == "hecho"
+    assert t["mensaje"] == ("Correo clasificado en «Compras». Regla creada: los próximos correos de ese "
+                            "remitente irán a «Compras».")
+    assert "Compras" in g.messages["7"].labels and "Por revisar" not in g.messages["7"].labels
+
+
+def test_review_from_js_reports_errors(review):
+    c, state, g = review
+    form = _review_form(c, g)
+    _, data = c.req("POST", "/review", {**form, "msgid": "otro"}, JSON_HEADERS)
+    _, t = _task(c, data, state["app"])
+    assert t["estado"] == "error" and "ha cambiado" in t["mensaje"]
+    state["fail"] = True
+    _, data = c.req("POST", "/review", form, JSON_HEADERS)
+    _, t = _task(c, data, state["app"])
+    state["fail"] = False
+    assert t["estado"] == "error" and t["mensaje"] == "No se pudo clasificar en Gmail. Inténtalo de nuevo."
+    assert g.stored == []
+
+
+def test_review_from_js_needs_session_and_csrf(review):
+    c, state, g = review
+    form = _review_form(c, g)
+    r, data = c.req("POST", "/review", {**form, "csrf": "falso"}, JSON_HEADERS)
+    assert r.status == 403 and "caducado" in json.loads(data)["error"]
+    c.cookie = None
+    r, data = c.req("POST", "/review", form, JSON_HEADERS)
+    assert r.status == 401 and json.loads(data)["redirect"] == "/login"
+    r, data = c.req("GET", "/api/tarea?id=x")
+    assert r.status == 401
+
+
+def test_unknown_task(review):
+    c, *_ = review
+    r, data = c.req("GET", "/api/tarea?id=no-existe")
+    assert r.status == 404 and json.loads(data)["estado"] == "error"
+
+
+def test_move_from_js_runs_in_background_with_rule_and_past(casa):
+    c, state, g = casa
+    g.messages["30"] = msg(30, "info@robot.test", labels=("Casa/Domótica",), date="Mon, 01 Jun 2026 10:00:00 +0000")
+    r, data = c.req("POST", "/move", _move_form(c, g, ["5", "6"], regla="1", pasados="1"), JSON_HEADERS)
+    assert r.status == 202
+    _, t = _task(c, data, state["app"])
+    assert t["estado"] == "hecho" and t["mensaje"].startswith("2 correos movidos a «Compras».")
+    assert "en segundo plano" in t["mensaje"]
+    state["app"].backfill.wait(5)
+    assert g.messages["30"].labels == ["Compras"]
+
+
+def test_js_sends_review_and_move_in_background(env):
+    c, *_ = env
+    _, js = c.req("GET", "/app.js")
+    for needed in ("form.review", "form#mover", "/api/tarea?id=", "esperarTarea", "ev.preventDefault()"):
+        assert needed in js, needed
+    # va antes que la capa «Un momento…», que respeta defaultPrevented
+    assert js.index("esperarTarea(") < js.index("tapar(form.dataset.cargando")
+
+
+def test_task_queue_runs_one_at_a_time_per_account():
+    import time
+    from roost.web.tareas import TareaError, Tareas
+    q, seen, lock = Tareas(), [], threading.Lock()
+    running = {"uno": 0, "max": 0}
+
+    def work(n):
+        def run():
+            with lock:
+                running["uno"] += 1
+                running["max"] = max(running["max"], running["uno"])
+            time.sleep(0.02)
+            seen.append(n)
+            with lock:
+                running["uno"] -= 1
+            if n == 2:
+                raise TareaError("visible")
+            if n == 3:
+                raise OSError("interno")
+            return f"hecho {n}"
+        return run
+
+    tasks = [q.add("uno", work(n), "falló") for n in range(5)]
+    q.wait(5)
+    assert seen == [0, 1, 2, 3, 4] and running["max"] == 1
+    assert [(t.state, t.message) for t in tasks] == [
+        ("hecho", "hecho 0"), ("hecho", "hecho 1"), ("error", "visible"), ("error", "falló"), ("hecho", "hecho 4")]
+    assert q.get(tasks[0].id) is tasks[0] and q.get("x") is None

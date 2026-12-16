@@ -193,6 +193,15 @@ a.back:hover{color:var(--txt);background:rgba(255,255,255,.07)}
   -webkit-backdrop-filter:blur(8px);backdrop-filter:blur(8px)}
 @media(prefers-reduced-transparency:reduce){.loader.overlay{background:var(--bg);-webkit-backdrop-filter:none;backdrop-filter:none}}
 .roost-anim{display:block;width:80px;height:80px;object-fit:contain;animation:breathe 1.5s ease-in-out infinite}
+/* Cuenta que aún se está leyendo de Gmail (Estadísticas por partes): el logo dentro de su tarjeta. */
+.loader.mini{min-height:150px;gap:10px;animation-delay:0s}
+.loader.mini .roost-anim{width:56px;height:56px}
+/* Correos que se están clasificando o moviendo en segundo plano. */
+.review-item.enviando,tr.enviando{opacity:.55;transition:opacity .2s}
+.review-item.enviando form{pointer-events:none}
+.ri-estado{margin:10px 0 0;font-size:.85rem;font-weight:700;color:var(--mut)}
+.ri-estado.ok{color:#B9F5CE}.ri-estado.error{color:#FFC9C9}
+.review-item.hecho{opacity:0;transform:scale(.97);transition:opacity .35s,transform .35s}
 @keyframes fade{from{opacity:0}to{opacity:1}}
 @keyframes breathe{0%,100%{transform:scale(.94);opacity:.75;filter:drop-shadow(0 0 0 rgba(70,105,170,0))}50%{transform:scale(1.04);opacity:1;filter:drop-shadow(0 0 18px rgba(70,105,170,.55))}}
 @media(prefers-reduced-motion:reduce){.loader,#contenido.listo,.roost-anim{animation:none!important}*{transition:none!important}}

@@ -42,6 +42,7 @@ class LiveCounts:
     latest: dict[str, str] = field(default_factory=dict)  # etiqueta -> fecha (ISO, UTC) de su último correo
     error: str = ""
     timed_out: bool = False
+    pending: bool = False  # aún consultándose (get con wait_for=False): la página lo pide luego aparte
 
 
 def in_background(fn, *args) -> Future:
@@ -113,7 +114,7 @@ class LiveStats:
         self._lock = threading.Lock()
 
     def get(self, accounts, period: str, start: datetime | None, opener,
-            deadline: float | None = None, latest: bool = False) -> list[LiveCounts]:
+            deadline: float | None = None, latest: bool = False, wait_for: bool = True) -> list[LiveCounts]:
         """Un LiveCounts por cuenta, en el mismo orden. Solo consulta Gmail para lo que no está en caché.
 
         Espera como mucho `deadline` segundos (por defecto DEADLINE_SECONDS): las cuentas que no
@@ -121,7 +122,10 @@ class LiveStats:
         cuenta y periodo (un "Reintentar"), se espera a esa en lugar de abrir otra conexión.
 
         `latest`: además, la fecha del último correo de cada etiqueta (orden «Más reciente»). Es una
-        consulta más por etiqueta, así que va aparte en la caché y solo se pide con ese orden."""
+        consulta más por etiqueta, así que va aparte en la caché y solo se pide con ese orden.
+
+        `wait_for=False`: no espera nada. Lo que no está en caché se lanza en segundo plano y vuelve
+        con `pending`; la página lo pide después cuenta a cuenta (y se une a esa misma consulta)."""
         deadline = DEADLINE_SECONDS if deadline is None else deadline
         found, pending = {}, {}
         now = _clock()
@@ -136,7 +140,12 @@ class LiveStats:
                 else:
                     pending[a.id] = self._inflight[key] = in_background(self._work, a, period, start, opener, latest)
 
-        if pending:
+        if pending and not wait_for:
+            now_utc = datetime.now(timezone.utc)
+            for aid, fut in pending.items():
+                ok = fut.done() and not fut.exception()
+                found[aid] = fut.result() if ok else LiveCounts(aid, now_utc, pending=True)
+        elif pending:
             wait(pending.values(), timeout=deadline)
             for aid, fut in pending.items():
                 found[aid] = (fut.result() if fut.done() else

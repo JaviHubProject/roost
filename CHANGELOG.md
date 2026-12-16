@@ -10,6 +10,8 @@ Formato basado en [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/). V
 - *Estadísticas*: orden «Más reciente», con la etiqueta que recibió el último correo arriba y la fecha de ese correo al lado.
 
 ### Cambiado
+- *Estadísticas* sale por partes: la página llega al momento con lo que ya estaba en caché y lo de Roost, y cada cuenta que falta sale como tarjeta con el logo de Roost dentro; se piden todas a la vez (`/api/cuenta`) y cada una aparece en cuanto llega, con su cifra y el «Total» al día. Antes la página entera esperaba a la cuenta más lenta.
+- *Clasificar* (*Por revisar*) y *Cambiar etiqueta* ya no tapan la pantalla mientras Gmail responde: el panel acepta la petición al momento y la hace en segundo plano (una cola por cuenta, de una en una), con la regla y los correos anteriores si se marcaron. La tarjeta o las filas quedan atenuadas con «Clasificando…» y, al terminar, se quitan con el resultado o vuelven con el error. Mientras, se puede seguir clasificando otros. Sin JavaScript funciona como antes.
 - *Estadísticas*: el aviso «Leído de Gmail…» va centrado y en dos líneas. Lo de que cada correo cuenta una vez pasa a la ayuda de «Total con etiqueta».
 - *Estadísticas* ordena por «Carpetas» por defecto.
 - En el móvil, los filtros (periodo, cuenta y orden) son desplegables en una sola fila en vez de tres filas de botones. Son menús propios de cristal, no el selector del sistema, y funcionan sin JavaScript.

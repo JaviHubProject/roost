@@ -54,6 +54,131 @@ function tapar(texto) {
   document.body.append(capa);
 }
 
+// Clasificar (tarjetas de «Por revisar») y Cambiar etiqueta (lista de una etiqueta) sin esperar a Gmail:
+// se envía por fetch, el panel responde al momento con una tarea y se hace en segundo plano; aquí se
+// pregunta por ella hasta que termina. Mientras, se puede seguir con otros correos. Va antes que la
+// capa de «Un momento…» (que no se pone si este evento ya está atendido).
+function enviarEnSegundoPlano(form, datos) {
+  return fetch(form.action, {
+    method: "POST",
+    credentials: "same-origin",
+    headers: { Accept: "application/json", "Content-Type": "application/x-www-form-urlencoded" },
+    body: datos || new URLSearchParams(new FormData(form)),
+  })
+    .then((r) => r.json().catch(() => ({})).then((j) => ({ r, j })))
+    .then(({ r, j }) => {
+      if (j.redirect) { location.href = j.redirect; return new Promise(() => {}); }
+      if (!r.ok || !j.tarea) throw new Error(j.error || "No se pudo enviar (error " + r.status + ").");
+      return esperarTarea(j.tarea);
+    });
+}
+
+// Pregunta por la tarea cada segundo (hasta 3 minutos). Resuelve con su mensaje o falla con él.
+function esperarTarea(id) {
+  const hasta = Date.now() + 180000;
+  return new Promise((ok, mal) => {
+    function mirar() {
+      fetch("/api/tarea?id=" + encodeURIComponent(id), { credentials: "same-origin", headers: { Accept: "application/json" } })
+        .then((r) => r.json().catch(() => ({})))
+        .then((j) => {
+          if (j.redirect) { location.href = j.redirect; return; }
+          if (j.estado === "hecho") ok(j.mensaje || "Hecho.");
+          else if (j.estado === "error") mal(new Error(j.mensaje || "No se pudo completar en Gmail."));
+          else if (Date.now() > hasta) mal(new Error("Gmail está tardando mucho. Recarga la página para ver cómo ha quedado."));
+          else setTimeout(mirar, 1000);
+        })
+        .catch(() => (Date.now() > hasta ? mal(new Error("No se pudo conectar con el panel.")) : setTimeout(mirar, 2000)));
+    }
+    setTimeout(mirar, 600);
+  });
+}
+
+function estado(donde, clase, texto) {
+  let p = donde.querySelector(":scope > .ri-estado");
+  if (!p) {
+    p = document.createElement("p");
+    p.setAttribute("role", "status");
+    donde.append(p);
+  }
+  p.className = "ri-estado" + (clase ? " " + clase : "");
+  p.textContent = texto;
+  return p;
+}
+
+function clasificar(form) {
+  const tarjeta = form.closest(".review-item");
+  const destino = form.querySelector("select[name=label]");
+  tarjeta.classList.add("enviando");
+  tarjeta.setAttribute("aria-busy", "true");
+  estado(tarjeta, "", "Clasificando en «" + (destino ? destino.value : "") + "»…");
+  enviarEnSegundoPlano(form)
+    .then((mensaje) => {
+      tarjeta.removeAttribute("aria-busy");
+      estado(tarjeta, "ok", "✓ " + mensaje);
+      form.remove();
+      setTimeout(() => {
+        tarjeta.classList.add("hecho");
+        setTimeout(() => {
+          const lista = tarjeta.parentElement;
+          tarjeta.remove();
+          if (lista && !lista.querySelector(".review-item")) {
+            const vacio = document.createElement("div");
+            vacio.className = "glass glass-empty";
+            const b = document.createElement("b");
+            b.textContent = "Nada por revisar";
+            const p = document.createElement("p");
+            p.textContent = "Ya has clasificado todos los correos de esta lista.";
+            vacio.append(b, p);
+            lista.append(vacio);
+          }
+        }, 400);
+      }, 2500);
+    })
+    .catch((err) => {
+      tarjeta.classList.remove("enviando");
+      tarjeta.removeAttribute("aria-busy");
+      estado(tarjeta, "error", err.message);
+      delete form.dataset.enviando;
+    });
+}
+
+function mover(form) {
+  const marcadas = Array.from(document.querySelectorAll("input[type=checkbox][name=m][form='" + form.id + "']:checked"));
+  if (!marcadas.length) {
+    estado(form, "error", "Marca al menos un correo.");
+    delete form.dataset.enviando;
+    return;
+  }
+  const filas = marcadas.map((c) => c.closest("tr")).filter(Boolean);
+  const destino = form.querySelector("select[name=label]");
+  const datos = new URLSearchParams(new FormData(form)); // se lee antes de desactivar las casillas
+  filas.forEach((f) => f.classList.add("enviando"));
+  marcadas.forEach((c) => { c.disabled = true; });
+  estado(form, "", "Moviendo " + marcadas.length + " a «" + (destino ? destino.value : "") + "»…");
+  delete form.dataset.enviando; // se pueden marcar y mover otros mientras tanto
+  enviarEnSegundoPlano(form, datos)
+    .then((mensaje) => {
+      filas.forEach((f) => f.remove());
+      estado(form, "ok", "✓ " + mensaje);
+      document.querySelectorAll("input[data-todos]").forEach((c) => { c.checked = false; });
+    })
+    .catch((err) => {
+      filas.forEach((f) => f.classList.remove("enviando"));
+      marcadas.forEach((c) => { c.disabled = false; });
+      estado(form, "error", err.message);
+    });
+}
+
+document.addEventListener("submit", (ev) => {
+  const form = ev.target;
+  const tipo = form.matches("form.review") ? clasificar : form.matches("form#mover") ? mover : null;
+  if (!tipo || !window.fetch) return; // sin fetch: se envía normal, con la capa de espera
+  ev.preventDefault();
+  if (form.dataset.enviando) return;
+  form.dataset.enviando = "1";
+  tipo(form);
+});
+
 document.addEventListener("submit", (ev) => {
   const form = ev.target;
   if (ev.defaultPrevented || (form.getAttribute("method") || "").toLowerCase() !== "post") return;
@@ -106,10 +231,85 @@ window.addEventListener("pageshow", (ev) => {
     if (loader) loader.remove();
   }
 
+  // Estadísticas por partes: la página llega con las cuentas que ya estaban en caché; las demás
+  // salen como tarjeta con la animación de Roost (data-api) y cada una se pide aparte, a la vez.
+  // Cada tarjeta y su casilla se sustituyen en cuanto llegan, y el «Total» se recalcula.
+  function nodo(texto) {
+    const t = document.createElement("template");
+    t.innerHTML = texto; // viene del servidor, ya escapado (como el de <main>)
+    return t.content.firstElementChild;
+  }
+
+  function casilla(cuenta) {
+    return Array.from(document.querySelectorAll("a.tile[data-cuenta]")).find((t) => t.dataset.cuenta === cuenta);
+  }
+
+  function sumarTotal() {
+    const b = document.querySelector("[data-total-general]");
+    if (!b) return;
+    const casillas = Array.from(document.querySelectorAll("a.tile[data-cuenta]"));
+    if (casillas.some((t) => t.dataset.pendiente)) { b.textContent = "…"; return; }
+    const con = casillas.filter((t) => t.dataset.total !== undefined);
+    b.textContent = con.length ? String(con.reduce((n, t) => n + Number(t.dataset.total), 0)) : "—";
+  }
+
+  function falloCuenta(tarjeta, texto) {
+    const p = document.createElement("p");
+    p.className = "error";
+    p.textContent = texto;
+    const boton = document.createElement("a");
+    boton.className = "button";
+    boton.href = location.pathname + location.search;
+    boton.textContent = "Reintentar";
+    tarjeta.querySelectorAll(".loader").forEach((l) => l.remove());
+    tarjeta.append(p, boton);
+    tarjeta.classList.remove("pendiente");
+    tarjeta.removeAttribute("aria-busy");
+    const t = casilla(tarjeta.dataset.cuenta);
+    if (t) {
+      delete t.dataset.pendiente;
+      const b = t.querySelector("b");
+      if (b) b.textContent = "—";
+    }
+    sumarTotal();
+  }
+
+  function cargarCuenta(tarjeta) {
+    const control = new AbortController();
+    const reloj = setTimeout(() => control.abort(), (Number(tarjeta.dataset.timeout) || 35) * 1000);
+    fetch(tarjeta.dataset.api, {
+      credentials: "same-origin",
+      headers: { Accept: "application/json" },
+      signal: control.signal,
+    })
+      .then((r) => r.json().catch(() => ({})).then((j) => ({ r, j })))
+      .then(({ r, j }) => {
+        if (j.redirect) { location.href = j.redirect; return; }
+        const nueva = r.ok && typeof j.html === "string" ? nodo(j.html) : null;
+        if (!nueva) { falloCuenta(tarjeta, j.error || "No se pudieron cargar los datos (error " + r.status + ")."); return; }
+        const vieja = casilla(tarjeta.dataset.cuenta);
+        const otra = vieja && typeof j.tile === "string" ? nodo(j.tile) : null;
+        tarjeta.replaceWith(nueva);
+        if (otra) vieja.replaceWith(otra);
+        sumarTotal();
+      })
+      .catch((err) => {
+        falloCuenta(tarjeta, err.name === "AbortError" ? "Gmail no ha respondido a tiempo." : "No se pudo conectar con el panel.");
+      })
+      .finally(() => clearTimeout(reloj));
+  }
+
+  function cargarPendientes() {
+    main.querySelectorAll(".card.pendiente[data-api]").forEach(cargarCuenta);
+  }
+
+  let api = main.dataset.api;
+  if (main.dataset.partes) api += (api.includes("?") ? "&" : "?") + "partes=1";
+
   const control = new AbortController();
   const reloj = setTimeout(() => control.abort(), limite);
 
-  fetch(main.dataset.api, {
+  fetch(api, {
     credentials: "same-origin",
     headers: { Accept: "application/json" },
     signal: control.signal,
@@ -120,6 +320,7 @@ window.addEventListener("pageshow", (ev) => {
         location.href = j.redirect; // la sesión ha caducado
       } else if (r.ok && typeof j.html === "string") {
         poner(j.html);
+        cargarPendientes();
       } else {
         aviso(j.error || "No se pudieron cargar los datos (error " + r.status + ").");
       }
