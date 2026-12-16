@@ -15,6 +15,8 @@ Formato basado en [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/). V
 - *Estadísticas*: orden «Más reciente», con la etiqueta que recibió el último correo arriba y la fecha de ese correo al lado.
 
 ### Cambiado
+- *Estadísticas* pasa a llamarse *Resumen*.
+- Menú superior: *Salir* va aparte, a la derecha; en el móvil queda a la altura del logo y las secciones en la fila de debajo.
 - *Estadísticas* sale por partes: la página llega al momento con lo que ya estaba en caché y lo de Roost, y cada cuenta que falta sale como tarjeta con el logo de Roost dentro; se piden todas a la vez (`/api/cuenta`) y cada una aparece en cuanto llega, con su cifra y el «Total» al día. Antes la página entera esperaba a la cuenta más lenta.
 - *Clasificar* (*Por revisar*) y *Cambiar etiqueta* ya no tapan la pantalla mientras Gmail responde: el panel acepta la petición al momento y la hace en segundo plano (una cola por cuenta, de una en una), con la regla y los correos anteriores si se marcaron. La tarjeta o las filas quedan atenuadas con «Clasificando…» y, al terminar, se quitan con el resultado o vuelven con el error. Mientras, se puede seguir clasificando otros. Sin JavaScript funciona como antes.
 - *Estadísticas*: mientras una cuenta tiene cambios en marcha en Gmail (clasificar, mover o una regla aplicándose a correos anteriores), su tarjeta sale cargando con «Clasificando…» o «Aplicando regla…» y no se lee a medias. La página pregunta cada pocos segundos y, al terminar, pone sus cifras nuevas sin recargar.

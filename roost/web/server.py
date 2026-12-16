@@ -114,7 +114,7 @@ PAST_SWITCH = ("<label class='switch pasados'><input type='checkbox' name='pasad
                "<span>Aplicar también a sus correos anteriores</span></label>")
 
 
-NAV = (("/", "Estadísticas"), ("/rules", "Reglas"), ("/tools", "Herramientas"), ("/accounts", "Cuentas"))
+NAV = (("/", "Resumen"), ("/rules", "Reglas"), ("/tools", "Herramientas"), ("/accounts", "Cuentas"))
 # Páginas de análisis de Herramientas: ruta -> (título, ruta JSON).
 TOOL_PAGES = {"/tools/senders": ("Remitentes", "/api/tools/senders"), "/tools/heavy": ("Pesados", "/api/tools/heavy"),
               "/tools/unsubscribe": ("Bajas", "/api/tools/unsubscribe"),
@@ -128,9 +128,10 @@ def page_open(title: str, csrf: str | None = None, active: str = "") -> str:
     if csrf:
         links = "".join(f"<a href='{href}'{' aria-current=page' if href == active else ''}>{text}</a>"
                         for href, text in NAV)
-        nav = (f"<nav>{links}"
-               f"<form method='post' action='/logout' data-cargando='Saliendo…'><input type='hidden' name='csrf' value='{e(csrf)}'>"
-               f"<button>Salir</button></form></nav>")
+        # «Salir» fuera de <nav>: en el móvil va arriba a la derecha, a la altura del logo, y el menú debajo.
+        nav = (f"<nav>{links}</nav>"
+               f"<form class='logout' method='post' action='/logout' data-cargando='Saliendo…'>"
+               f"<input type='hidden' name='csrf' value='{e(csrf)}'><button>Salir</button></form>")
     return (f"<!DOCTYPE html><html lang='es'><head><meta charset='utf-8'>"
             f"<meta name='viewport' content='width=device-width,initial-scale=1'>"
             f"<title>{e(title)} · Roost</title><link rel='stylesheet' href='{ASSETS['style.css']}'>{HEAD_ICONS}</head>"
@@ -532,7 +533,7 @@ def make_handler(app: App):
             q = parse_qs(url.query)
             csrf = sess.csrf(nonce)
             if url.path == "/":
-                return self.loading("Estadísticas", csrf, "/api/estadisticas?" + url.query, parts=True)
+                return self.loading("Resumen", csrf, "/api/estadisticas?" + url.query, parts=True)
             if url.path == "/api/estadisticas":
                 return self.api(lambda: self.stats_page(s, vault, q, parts=q.get("partes") == ["1"]))
             if url.path == "/api/cuenta":
@@ -570,7 +571,7 @@ def make_handler(app: App):
             if url.path == "/accounts":
                 return self.send(200, self.accounts_page(s, vault, csrf))
             self.send(404, page("No encontrado", "<div class='card'><h1>No encontrado</h1>"
-                                "<p>Esta página no existe.</p><a class='button' href='/'>Ir a Estadísticas</a></div>", csrf))
+                                "<p>Esta página no existe.</p><a class='button' href='/'>Ir al resumen</a></div>", csrf))
 
         def do_POST(self):
             g = self.guard()
@@ -914,7 +915,7 @@ def make_handler(app: App):
                 + "</div>")
             mode = ("<span class='mode apply' title='Roost añade etiquetas en Gmail'>Modo apply</span>" if s.apply
                     else "<span class='mode sim' title='Roost no cambia nada en Gmail'>Modo simulación</span>")
-            body = (f"<div class='title'><h1>Estadísticas</h1>{mode}</div><div class='filters'><div class='pills'>{pills}</div>"
+            body = (f"<div class='title'><h1>Resumen</h1>{mode}</div><div class='filters'><div class='pills'>{pills}</div>"
                     f"<div class='pills'>{accp}</div><div class='pills'>{orderp}</div></div>"
                     + filter_bar([
                         ("Periodo", [(link(period=k), n, k == period) for k, n in stats.PERIODS]),
@@ -1243,7 +1244,7 @@ def make_handler(app: App):
                 "<a href='https://myaccount.google.com/apppasswords' rel='noreferrer'>myaccount.google.com/apppasswords</a> "
                 "(necesita la verificación en dos pasos) y activa IMAP en Gmail. Se guarda cifrada. "
                 "Hazlo conectado por Tailscale: por la LAN sin Tailscale viaja sin cifrar.</p>"
-                + ("<p class='note'>Con ↑ y ↓ eliges en qué orden salen las cuentas en Estadísticas.</p>"
+                + ("<p class='note'>Con ↑ y ↓ eliges en qué orden salen las cuentas en Resumen.</p>"
                    if len(s.accounts) > 1 else "")
                 +
                 "<div class='card'><div class='scroll'><table class='striped'>"

@@ -115,7 +115,7 @@ Al clasificar, Roost solo toca correos de la bandeja de entrada que **no tienen 
 
 En **modo apply**, los correos sin etiqueta tuya que no encajan en ninguna regla reciben la etiqueta de `general.fallback_label` ("Por revisar" en la configuración de ejemplo). Así puedes revisarlos todos juntos y crear reglas para ellos. En modo simulación solo se cuentan; no se etiqueta nada en Gmail.
 
-- Para clasificarlos, entra en *Por revisar* desde *Estadísticas*. Cada correo tiene un desplegable con tus etiquetas y el botón **Clasificar**: le pone esa etiqueta en Gmail y le quita *Por revisar*. Con la casilla **Crear regla para este remitente** se añade además una regla manual a `config/rules/<cuenta>.toml`, y los siguientes correos de esa dirección se clasifican solos.
+- Para clasificarlos, entra en *Por revisar* desde *Resumen*. Cada correo tiene un desplegable con tus etiquetas y el botón **Clasificar**: le pone esa etiqueta en Gmail y le quita *Por revisar*. Con la casilla **Crear regla para este remitente** se añade además una regla manual a `config/rules/<cuenta>.toml`, y los siguientes correos de esa dirección se clasifican solos.
 - Para no tocar los correos sin regla, déjala vacía: `fallback_label = ""`.
 - Roost **nunca aprende reglas** de la etiqueta de fallback, aunque no esté en `learning.ignore_labels`. Si no fuera así, cualquier remitente que haya caído ahí se aprendería como "va a Por revisar".
 - Si la cambias más adelante, los correos que ya la tenían conservan la anterior: Roost no quita etiquetas. Añade la antigua a `learning.ignore_labels` para que tampoco se aprenda de ella.

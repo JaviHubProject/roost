@@ -54,10 +54,12 @@ nav{display:flex;gap:2px;align-items:center;margin-left:auto;border-radius:999px
 nav a,nav button{color:var(--mut);text-decoration:none;padding:7px 15px;border-radius:999px;font-size:.78rem;font-weight:800;letter-spacing:.05em;text-transform:uppercase;white-space:nowrap;border:0;background:transparent;cursor:pointer;transition:background .2s,color .2s}
 nav a:hover{color:var(--txt);background:rgba(255,255,255,.07)}
 nav a[aria-current=page]{color:#fff;background:linear-gradient(135deg,var(--acc-a),var(--acc-b));box-shadow:inset 0 1px 0 rgba(255,255,255,.3),0 4px 14px rgba(4,8,18,.4)}
-nav form{margin:0}
 nav{-webkit-backdrop-filter:none;backdrop-filter:none}  /* ya está dentro del cristal de la cabecera */
-nav button{min-height:0;box-shadow:none;font-weight:800}
-nav button:hover{color:var(--err);background:rgba(239,68,68,.14);filter:none;box-shadow:none}
+/* Salir: fuera del menú, a la derecha (en el móvil, a la altura del logo) */
+form.logout{margin:0;flex:none}
+form.logout button{min-height:0;padding:7px 15px;border-radius:999px;font-size:.78rem;font-weight:800;letter-spacing:.05em;
+  text-transform:uppercase;color:var(--mut);background:rgba(255,255,255,.05);border:1px solid var(--rim);box-shadow:none}
+form.logout button:hover{color:var(--err);background:rgba(239,68,68,.14);border-color:rgba(239,68,68,.4);filter:none;box-shadow:none}
 
 /* Títulos */
 h1{font-size:1.7rem;font-weight:900;font-style:italic;letter-spacing:-.02em;margin:0 0 6px;line-height:1.2}
@@ -352,8 +354,9 @@ table.subjects tr:has(td.pick input:checked) td{background:rgba(127,176,255,.09)
 @media(max-width:640px){
   .wrap{padding:0 10px 44px}
   header{top:6px;margin:6px -2px 16px;padding:9px 10px;gap:10px;border-radius:20px}
-  nav{margin-left:0;width:100%;overflow-x:auto;justify-content:space-between}
-  nav a,nav button{padding:9px 8px;flex:1;text-align:center;min-height:0}
+  form.logout{margin-left:auto}
+  nav{order:3;margin-left:0;width:100%;overflow-x:auto;justify-content:space-between}
+  nav a{padding:9px 8px;flex:1;text-align:center;min-height:0}
   h1{font-size:1.4rem}
   .card{padding:15px;border-radius:20px}
   /* como los chips de Kalorika: fila desplazable de píldoras de cristal sueltas */
